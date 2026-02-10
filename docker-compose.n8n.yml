@@ -1,0 +1,120 @@
+services:
+  # Base configuration for all python services
+  x-python-base: &python-base
+    build:
+      context: .
+      target: ${DOCKER_TARGET:-development}
+    volumes:
+      - .:/app:z
+      - ./data:/app/data:z
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
+      - C_FORCE_ROOT=true
+    networks:
+      - pcrawler-network
+
+  # ============================================================================
+  # PCrawler Core Services (API + Celery + N8N)
+  # ============================================================================
+
+  api:
+    <<: *python-base
+    container_name: pcrawler-api
+    command: ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+      - postgres
+
+  worker:
+    <<: *python-base
+    container_name: pcrawler-worker
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=prefork", "--concurrency=4", "-Q", "default,batch_crawls"]
+    depends_on:
+      - redis
+      - postgres
+
+  flower:
+    <<: *python-base
+    container_name: pcrawler-flower
+    command: ["celery", "-A", "app.tasks.celery_app", "flower", "--broker=redis://redis:6379/0", "--port=5555"]
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+
+  # ============================================================================
+  # Infrastructure Services
+  # ============================================================================
+
+  redis:
+    image: redis:7-alpine
+    container_name: pcrawler-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - pcrawler-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: pcrawler-postgres
+    environment:
+      - POSTGRES_USER=pcrawler
+      - POSTGRES_PASSWORD=pcrawler
+      - POSTGRES_DB=pcrawler
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - pcrawler-network
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "pcrawler"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+
+  # ============================================================================
+  # N8N - Visual Workflow Automation
+  # ============================================================================
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: pcrawler-n8n
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - NODE_ENV=production
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=Asia/Ho_Chi_Minh
+      - N8N_BASIC_AUTH_ACTIVE=false
+      - EXECUTIONS_TIMEOUT=3600
+      - EXECUTIONS_TIMEOUT_MAX=7200
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./scripts/examples:/home/node/.n8n-files:z  # Mount to allowed directory
+    depends_on:
+      - api
+    networks:
+      - pcrawler-network
+
+volumes:
+  n8n_data:
+  redis_data:
+  postgres_data:
+
+networks:
+  pcrawler-network:
+    driver: bridge

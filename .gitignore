@@ -10,3 +10,12 @@ __pycache__
 main_old.py
 *.db
 *.corrupted
+data/
+
+# Remove old code and UI
+app/engine/old/
+ui/
+app/api/routers/workflow.py
+logs
+.serena
+old

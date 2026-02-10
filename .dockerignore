@@ -6,3 +6,9 @@ test
 data
 *.db
 *.corrupted
+tests
+__pycache__
+.claude
+docker-compose.yml
+*.old
+.serena
