@@ -1830,6 +1830,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
+    { name = "beautifulsoup4" },
     { name = "celery" },
     { name = "crawl4ai" },
     { name = "cssselect" },
@@ -1851,6 +1852,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.13.3" },
+    { name = "beautifulsoup4", specifier = ">=4.14.3" },
     { name = "celery", specifier = ">=5.6.2" },
     { name = "crawl4ai", specifier = ">=0.8.0" },
     { name = "cssselect", specifier = ">=1.4.0" },

@@ -259,7 +259,6 @@ def run_batch_crawl_task(
         raise e
 
 
-
 # ============================================================================
 # Dynamic Batch Crawl Task (With Custom Table Storage)
 # ============================================================================
@@ -274,68 +273,103 @@ def run_dynamic_batch_crawl_task(
     crawl_config: dict,
     batch_size: int = 100,
     max_concurrent: int = 5,
+    flush_size: int = 20,
 ):
     """
     Crawl multiple URLs in batches và lưu vào table tùy chỉnh
-    
-    Workflow:
-    1. Chia URLs thành các batches
-    2. Crawl từng batch song song
-    3. Lưu kết quả vào table được chỉ định trong crawl_config
-    4. Track progress qua execution logs
-    
+
+    Performance upgrades:
+    - Buffer results and bulk_insert every flush_size rows
+    - Retry with exponential backoff
+    - httpx or Playwright auto-select via use_browser config
+
     Args:
         exec_id: Execution ID for tracking
         urls: List of URLs to crawl
-        ids: List of IDs corresponding to URLs (để lưu vào DB)
+        ids: List of IDs corresponding to URLs
         crawl_config: Crawl configuration (bao gồm table_name)
         batch_size: Số URLs mỗi batch
         max_concurrent: Max concurrent crawls per batch
-        
+        flush_size: Flush buffer every N rows (default: 20)
+
     Returns:
         Summary of crawl results
     """
     print(f"[Celery] Starting dynamic batch crawl: {exec_id} for {len(urls)} URLs")
-    
+
     # Update status to running
     update_execution_status(exec_id, "running")
-    
+
     collected_logs = []
     table_name = crawl_config.get("table_name", "crawled_data")
-    
+
     def log(msg):
         print(f"[{exec_id}] {msg}")
         collected_logs.append(msg)
-    
+
     async def _run():
         from app.engine.crawl import crawl_url
         from app.database.data_service import DataService
         import os
         import asyncio
-        
+
         # Initialize DataService
         db_url = os.getenv("DATABASE_URL", "sqlite:///./data/crawler_orchestrator.db")
         data_service = DataService(db_url)
-        
+
         # Chia URLs thành batches
         batches = []
         for i in range(0, len(urls), batch_size):
-            batch_urls = urls[i:i + batch_size]
-            batch_ids = ids[i:i + batch_size]
+            batch_urls = urls[i : i + batch_size]
+            batch_ids = ids[i : i + batch_size]
             batches.append((batch_urls, batch_ids))
-        
-        log(f"Split {len(urls)} URLs into {len(batches)} batches (batch_size={batch_size})")
-        
+
+        log(
+            f"Split {len(urls)} URLs into {len(batches)} batches (batch_size={batch_size})"
+        )
+
         total_success = 0
         total_errors = 0
-        
+
         # Process từng batch
         for batch_idx, (batch_urls, batch_ids) in enumerate(batches):
-            log(f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch_urls)} URLs)")
-            
+            log(
+                f"Processing batch {batch_idx + 1}/{len(batches)} ({len(batch_urls)} URLs)"
+            )
+
             semaphore = asyncio.Semaphore(max_concurrent)
-            
-            async def crawl_and_save(url, url_id, idx_in_batch):
+
+            # Buffer for bulk insert
+            result_buffer = []
+            buffer_lock = asyncio.Lock()
+
+            async def flush_buffer():
+                """Flush buffered results to DB in bulk"""
+                nonlocal result_buffer
+                rows_to_insert = []
+                async with buffer_lock:
+                    if result_buffer:
+                        rows_to_insert = list(result_buffer)
+                        result_buffer.clear()
+
+                if rows_to_insert:
+                    try:
+                        inserted = data_service.bulk_insert_data(
+                            table_name, rows_to_insert
+                        )
+                        log(f"💾 Bulk inserted {inserted} rows into {table_name}")
+                    except Exception as e:
+                        log(f"⚠️ Bulk insert failed, falling back to single upsert: {e}")
+                        # Fallback: try to insert/upsert one by one
+                        for row in rows_to_insert:
+                            try:
+                                data_service.insert_data(table_name, row)
+                            except Exception as inner_e:
+                                log(
+                                    f"❌ Single upsert failed for {row.get('source_url', 'unknown')}: {inner_e}"
+                                )
+
+            async def crawl_and_buffer(url, url_id, idx_in_batch):
                 async with semaphore:
                     overall_idx = batch_idx * batch_size + idx_in_batch + 1
                     log(f"[{overall_idx}/{len(urls)}] Crawling: {url}")
@@ -346,89 +380,104 @@ def run_dynamic_batch_crawl_task(
 
                     for attempt in range(max_retries):
                         try:
-                            # Crawl URL
                             data = await crawl_url(
                                 url=url,
                                 config=crawl_config,
                                 execution_id=f"{exec_id}_{overall_idx}",
-                                table_name=table_name  # ⭐ CRITICAL: Pass table name to avoid UUID tables
+                                table_name=table_name,
                             )
 
                             # Thêm metadata
-                            data["url"] = url
-                            data["id"] = url_id
+                            data["source_url"] = url
+                            # data["id"] = url_id  # Let DB use auto-increment ID
                             data["crawled_at"] = datetime.utcnow().isoformat()
 
-                            # Lưu vào table
-                            data_service.insert_data(table_name, data)
+                            # Buffer instead of direct insert
+                            async with buffer_lock:
+                                result_buffer.append(data)
+                                # Auto-flush when buffer is full
+                                if len(result_buffer) >= flush_size:
+                                    await flush_buffer()
 
-                            log(f"[{overall_idx}/{len(urls)}] ✅ Saved to {table_name}: {url}")
+                            log(f"[{overall_idx}/{len(urls)}] ✅ Buffered: {url}")
                             return {"status": "success", "url": url}
 
                         except Exception as e:
                             error_msg = str(e)
-                            is_last_attempt = (attempt == max_retries - 1)
+                            is_last_attempt = attempt == max_retries - 1
 
                             if is_last_attempt:
-                                log(f"[{overall_idx}/{len(urls)}] ❌ Failed after {max_retries} attempts: {url} - {error_msg}")
-                                return {"status": "error", "url": url, "error": error_msg}
+                                log(
+                                    f"[{overall_idx}/{len(urls)}] ❌ Failed after {max_retries} attempts: {url} - {error_msg}"
+                                )
+                                return {
+                                    "status": "error",
+                                    "url": url,
+                                    "error": error_msg,
+                                }
                             else:
-                                wait_time = retry_delay * (2 ** attempt)  # Exponential backoff
-                                log(f"[{overall_idx}/{len(urls)}] ⚠️ Attempt {attempt + 1}/{max_retries} failed: {error_msg}. Retrying in {wait_time}s...")
+                                wait_time = retry_delay * (2**attempt)
+                                log(
+                                    f"[{overall_idx}/{len(urls)}] ⚠️ Attempt {attempt + 1}/{max_retries} failed: {error_msg}. Retrying in {wait_time}s..."
+                                )
                                 await asyncio.sleep(wait_time)
-            
+
             # Crawl batch concurrently
             tasks = [
-                crawl_and_save(url, url_id, idx)
+                crawl_and_buffer(url, url_id, idx)
                 for idx, (url, url_id) in enumerate(zip(batch_urls, batch_ids))
             ]
             batch_results = await asyncio.gather(*tasks, return_exceptions=True)
-            
+
+            # Flush remaining buffer after batch completes
+            await flush_buffer()
+
             # Count results
             batch_success = sum(
-                1 for r in batch_results
+                1
+                for r in batch_results
                 if isinstance(r, dict) and r.get("status") == "success"
             )
             batch_errors = len(batch_results) - batch_success
-            
+
             total_success += batch_success
             total_errors += batch_errors
-            
+
             log(
                 f"Batch {batch_idx + 1}/{len(batches)} complete: "
                 f"{batch_success} success, {batch_errors} errors"
             )
-            
+
             # Small delay between batches
             if batch_idx < len(batches) - 1:
                 await asyncio.sleep(1)
-        
+
         log(
             f"All batches complete: {total_success}/{len(urls)} success, "
             f"{total_errors} errors"
         )
         log(f"Data saved to table: {table_name}")
-        
+
         return {
             "total": len(urls),
             "success": total_success,
             "errors": total_errors,
             "table_name": table_name,
         }
-    
+
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         result = loop.run_until_complete(_run())
         loop.close()
-        
+
         update_execution_status(exec_id, "completed", logs=collected_logs)
-        
+
         return {"status": "success", **result, "logs_count": len(collected_logs)}
-        
+
     except Exception as e:
         import traceback
-        
+
         err_msg = f"{str(e)}\n{traceback.format_exc()}"
         print(f"[Celery] Dynamic batch crawl error {exec_id}: {err_msg}")
         log(f"Critical Error: {str(e)}")

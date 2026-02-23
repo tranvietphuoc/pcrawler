@@ -1,7 +1,7 @@
 import random
 import logging
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Dict, Optional, Tuple
 from playwright.async_api import (
     async_playwright,
     Playwright,
@@ -22,7 +22,7 @@ class BrowserService:
 
     _playwright: Optional[Playwright] = None
     _browser: Optional[Browser] = None
-    _active_contexts = set()  # Track active contexts
+    _active_contexts: set = set()
     _lock = asyncio.Lock()
 
     def __init__(self):
@@ -39,11 +39,26 @@ class BrowserService:
         ]
 
     async def _ensure_browser(self):
-        """Lazy init of Playwright and Browser"""
+        """Lazy init of Playwright and Browser, auto-recover if crashed"""
         async with self._lock:
             if not self._playwright:
                 logger.info("[BrowserService] Starting Playwright...")
                 self._playwright = await async_playwright().start()
+
+            # Check if browser is still alive, re-launch if crashed
+            if self._browser:
+                try:
+                    # Test if browser is responsive
+                    if not self._browser.is_connected():
+                        logger.warning(
+                            "[BrowserService] Browser disconnected, re-launching..."
+                        )
+                        self._browser = None
+                except Exception:
+                    logger.warning(
+                        "[BrowserService] Browser check failed, re-launching..."
+                    )
+                    self._browser = None
 
             if not self._browser:
                 logger.info("[BrowserService] Launching Browser (Chromium)...")
@@ -52,15 +67,17 @@ class BrowserService:
                     args=[
                         "--no-sandbox",
                         "--disable-dev-shm-usage",
-                    ],  # Docker friendly args
+                        "--disable-gpu",
+                        "--disable-extensions",
+                        "--disable-background-networking",
+                    ],
                 )
 
     async def create_context(
         self, proxy: Optional[Dict[str, str]] = None
-    ) -> (BrowserContext, Page):
+    ) -> Tuple[BrowserContext, Page]:
         """
         Creates a new Browser Context and a Page.
-        This context should be kept and reused across operations.
 
         Args:
             proxy: Optional proxy configuration dict with keys:
@@ -71,19 +88,17 @@ class BrowserService:
         ua = random.choice(self.user_agents)
         vp = random.choice(self.viewports)
 
-        # Context options
         context_args = {"user_agent": ua, "viewport": vp, "locale": "vi-VN"}
 
         if proxy:
-            # Playwright expects { 'server': '...', 'username': '...', 'password': '...' }
             context_args["proxy"] = proxy
             logger.info(f"[BrowserService] Using proxy: {proxy.get('server')}")
 
         context = await self._browser.new_context(**context_args)
-        self._active_contexts.add(context)  # Track context
+        self._active_contexts.add(context)
         page = await context.new_page()
 
-        # Block resources to save bandwidth
+        # Block heavy resources to save bandwidth
         await page.route(
             "**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2}", lambda route: route.abort()
         )
@@ -95,8 +110,7 @@ class BrowserService:
         if context:
             try:
                 await context.close()
-                if context in self._active_contexts:
-                    self._active_contexts.remove(context)
+                self._active_contexts.discard(context)
             except Exception as e:
                 logger.error(f"Error closing context: {e}")
 
@@ -112,3 +126,126 @@ class BrowserService:
                 logger.info("[BrowserService] Stopping Playwright...")
                 await self._playwright.stop()
                 self._playwright = None
+
+
+class BrowserPool:
+    """
+    Pool of reusable browser contexts for high-performance batch crawling.
+
+    Instead of creating/destroying a context per page (50-100MB each),
+    this pool reuses contexts from a queue, dramatically reducing memory churn.
+
+    Usage:
+        pool = BrowserPool(max_size=5)
+        context, page = await pool.acquire()
+        try:
+            await page.goto("https://example.com")
+            html = await page.content()
+        finally:
+            await pool.release(context, page)
+        await pool.close()
+    """
+
+    def __init__(self, max_size: int = 5):
+        self.max_size = max_size
+        self._service = BrowserService()
+        self._pool: asyncio.Queue = asyncio.Queue(maxsize=max_size)
+        self._created = 0
+        self._lock = asyncio.Lock()
+
+    async def acquire(
+        self, proxy: Optional[Dict[str, str]] = None
+    ) -> Tuple[BrowserContext, Page]:
+        """
+        Acquire a context+page from the pool.
+
+        If the pool has idle contexts, reuse one.
+        If the pool is empty but under max_size, create a new one.
+        If at max_size, wait for one to be released.
+        """
+        # Try to get from pool (non-blocking)
+        try:
+            context, page = self._pool.get_nowait()
+            # Verify the page is still usable
+            try:
+                await page.evaluate("1 + 1")
+                logger.debug("[BrowserPool] Reused pooled context")
+                return context, page
+            except Exception:
+                # Page is stale, close and create fresh
+                await self._service.close_context(context)
+                async with self._lock:
+                    self._created -= 1
+        except asyncio.QueueEmpty:
+            pass
+
+        # Create new if under limit
+        async with self._lock:
+            if self._created < self.max_size:
+                self._created += 1
+                context, page = await self._service.create_context(proxy=proxy)
+                logger.info(
+                    f"[BrowserPool] Created new context ({self._created}/{self.max_size})"
+                )
+                return context, page
+
+        # At max capacity - wait for one to be released
+        logger.info("[BrowserPool] At capacity, waiting for release...")
+        context, page = await self._pool.get()
+        try:
+            await page.evaluate("1 + 1")
+            return context, page
+        except Exception:
+            await self._service.close_context(context)
+            async with self._lock:
+                self._created -= 1
+            return await self.acquire(proxy=proxy)
+
+    async def release(self, context: BrowserContext, page: Page):
+        """
+        Release a context+page back to the pool for reuse.
+
+        Clears cookies and navigates to about:blank to reset state.
+        """
+        try:
+            # Reset the page state for reuse
+            await context.clear_cookies()
+            await page.goto("about:blank")
+
+            # Put back into pool
+            try:
+                self._pool.put_nowait((context, page))
+                logger.debug("[BrowserPool] Released context back to pool")
+            except asyncio.QueueFull:
+                # Pool is full, just close it
+                await self._service.close_context(context)
+                async with self._lock:
+                    self._created -= 1
+        except Exception as e:
+            logger.warning(f"[BrowserPool] Error releasing context: {e}")
+            await self._service.close_context(context)
+            async with self._lock:
+                self._created -= 1
+
+    async def close(self):
+        """Close all pooled contexts and the browser"""
+        while not self._pool.empty():
+            try:
+                context, page = self._pool.get_nowait()
+                await self._service.close_context(context)
+            except asyncio.QueueEmpty:
+                break
+        await self._service.cleanup()
+        async with self._lock:
+            self._created = 0
+        logger.info("[BrowserPool] All contexts closed")
+
+    @property
+    def stats(self) -> dict:
+        """Pool statistics"""
+        return {
+            "max_size": self.max_size,
+            "created": self._created,
+            "idle": self._pool.qsize(),
+            "in_use": self._created - self._pool.qsize(),
+        }

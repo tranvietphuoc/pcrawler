@@ -8,10 +8,11 @@ ENV UV_SYSTEM_PYTHON=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
+    sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
-RUN uv pip install -r pyproject.toml
+RUN touch README.md && uv pip install .
 
 # --- STAGE 2: DEVELOPMENT ---
 # Used for hot-reloading with volume mounts

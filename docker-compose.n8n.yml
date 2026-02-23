@@ -7,6 +7,7 @@ services:
     volumes:
       - .:/app:z
       - ./data:/app/data:z
+      - ./scripts/examples:/app/scripts/examples:z  # Shared with N8N
     environment:
       - REDIS_URL=redis://redis:6379/0
       - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
@@ -26,20 +27,25 @@ services:
       - "8000:8000"
     depends_on:
       - redis
-      - postgres
 
   worker:
     <<: *python-base
     container_name: pcrawler-worker
-    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=prefork", "--concurrency=4", "-Q", "default,batch_crawls"]
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=prefork", "--concurrency=2", "-Q", "default", "-n", "default@%h"]
     depends_on:
       - redis
-      - postgres
+
+  worker-batch:
+    <<: *python-base
+    container_name: pcrawler-worker-batch
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=prefork", "--concurrency=4", "-Q", "batch_crawls", "-n", "batch@%h"]
+    depends_on:
+      - redis
 
   flower:
     <<: *python-base
     container_name: pcrawler-flower
-    command: ["celery", "-A", "app.tasks.celery_app", "flower", "--broker=redis://redis:6379/0", "--port=5555"]
+    command: ["celery", "-A", "app.tasks.celery_app", "--broker=redis://redis:6379/0", "flower", "--port=5555"]
     ports:
       - "5555:5555"
     depends_on:
@@ -64,24 +70,6 @@ services:
       timeout: 3s
       retries: 5
 
-  postgres:
-    image: postgres:15-alpine
-    container_name: pcrawler-postgres
-    environment:
-      - POSTGRES_USER=pcrawler
-      - POSTGRES_PASSWORD=pcrawler
-      - POSTGRES_DB=pcrawler
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-    networks:
-      - pcrawler-network
-    healthcheck:
-      test: ["CMD", "pg_isready", "-U", "pcrawler"]
-      interval: 10s
-      retries: 5
-      start_period: 5s
 
   # ============================================================================
   # N8N - Visual Workflow Automation
@@ -102,18 +90,32 @@ services:
       - N8N_BASIC_AUTH_ACTIVE=false
       - EXECUTIONS_TIMEOUT=3600
       - EXECUTIONS_TIMEOUT_MAX=7200
+      - N8N_RUNNERS_DISABLED=true
     volumes:
       - n8n_data:/home/node/.n8n
-      - ./scripts/examples:/home/node/.n8n-files:z  # Mount to allowed directory
+      - ./scripts/examples:/home/node/.n8n-files:z  # Shared with API via host
     depends_on:
       - api
+    networks:
+      - pcrawler-network
+
+  # ============================================================================
+  # Public Access (Cloudflare Tunnel)
+  # ============================================================================
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: pcrawler-cloudflared
+    command: tunnel --url http://n8n:5678
+    restart: unless-stopped
+    depends_on:
+      - n8n
     networks:
       - pcrawler-network
 
 volumes:
   n8n_data:
   redis_data:
-  postgres_data:
 
 networks:
   pcrawler-network:

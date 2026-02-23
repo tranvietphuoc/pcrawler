@@ -2,6 +2,7 @@
 N8N Integration Router
 Endpoints for N8N workflows to trigger crawls and check status
 """
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
@@ -22,8 +23,9 @@ class DynamicCrawlRequest(BaseModel):
     """
     Dynamic crawl request with flexible schema and selectors
     """
+
     table_name: str
-    schema_def: List[SchemaField]
+    schema_def: Optional[List[SchemaField]] = None
     url_pattern: str  # Pattern with {id} placeholder
     ids: List[str]  # List of IDs to crawl
 
@@ -35,6 +37,13 @@ class DynamicCrawlRequest(BaseModel):
     extract_phones: bool = False
     use_llm: bool = False
     llm_prompt: Optional[str] = None  # Custom LLM prompt for extraction
+
+    # Extraction strategy
+    extraction_strategy: str = "lxml"  # lxml, crawl4ai, regex, smart
+
+    # Enrich options
+    enrich_website: bool = False  # Enrich from website (if found in OA)
+    enrich_google: bool = False  # Google search if no website found
 
     # Optional crawl settings
     batch_size: int = 50
@@ -77,11 +86,16 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
     crawl_config = {
         "table_name": request.table_name,  # ⭐ IMPORTANT: Must include table_name
         "strategy": "auto",
+        "extraction_strategy": request.extraction_strategy,  # lxml, crawl4ai, regex, smart
         "selectors": request.selectors or {},
         "extract_emails": request.extract_emails,
         "extract_phones": request.extract_phones,
         "use_llm": request.use_llm,
-        "schema_def": [{"name": f.name, "type": f.type} for f in request.schema_def],
+        "enrich_website": request.enrich_website,  # NEW: Enrich from website
+        "enrich_google": request.enrich_google,  # NEW: Google search enrich
+        "schema_def": [
+            {"name": f.name, "type": f.type} for f in (request.schema_def or [])
+        ],
         "wait_after": request.wait_after,
         "timeout": request.timeout,
     }
@@ -96,22 +110,24 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
         execution = Execution(
             id=execution_id,
             workflow_id=request.workflow_id or "n8n-dynamic-crawl",
-            status="queued"
+            status="queued",
         )
 
         # Add initial log entry with metadata
-        execution.logs = [{
-            "timestamp": datetime.utcnow().isoformat(),
-            "level": "info",
-            "message": f"Started crawl for table {request.table_name}",
-            "metadata": {
-                "table_name": request.table_name,
-                "url_pattern": request.url_pattern,
-                "total_urls": len(request.ids),
-                "batch_size": request.batch_size,
-                "max_concurrent": request.max_concurrent
+        execution.logs = [
+            {
+                "timestamp": datetime.utcnow().isoformat(),
+                "level": "info",
+                "message": f"Started crawl for table {request.table_name}",
+                "metadata": {
+                    "table_name": request.table_name,
+                    "url_pattern": request.url_pattern,
+                    "total_urls": len(request.ids),
+                    "batch_size": request.batch_size,
+                    "max_concurrent": request.max_concurrent,
+                },
             }
-        }]
+        ]
 
         db.add(execution)
         db.commit()
@@ -130,9 +146,9 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
                 request.ids,
                 crawl_config,
                 request.batch_size,
-                request.max_concurrent
+                request.max_concurrent,
             ],
-            queue="batch_crawls"
+            queue="batch_crawls",
         )
     except Exception as e:
         # Update execution as failed
@@ -153,7 +169,7 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
         "status": "queued",
         "message": f"Crawl queued for {len(request.ids)} URLs",
         "status_url": f"/n8n/status/{execution_id}",
-        "table_name": request.table_name
+        "table_name": request.table_name,
     }
 
 
@@ -173,7 +189,7 @@ async def get_crawl_status(execution_id: str):
         metadata = {}
         if execution.logs and len(execution.logs) > 0:
             first_log = execution.logs[0]
-            
+
             # New format: dict with metadata
             if isinstance(first_log, dict):
                 metadata = first_log.get("metadata", {})
@@ -184,23 +200,23 @@ async def get_crawl_status(execution_id: str):
         table_name = metadata.get("table_name")
         url_pattern = metadata.get("url_pattern")
         total_urls = metadata.get("total_urls", 0)
-        
+
         # Calculate progress from logs (count success/error messages)
         processed_urls = 0
         successful_urls = 0
         failed_urls = 0
-        
+
         for log in execution.logs:
             # Handle both string logs and dict logs
             msg = log if isinstance(log, str) else log.get("message", "")
-            
+
             if "✅ Saved to" in msg or "success" in msg.lower():
                 successful_urls += 1
             elif "❌ Failed" in msg or "error" in msg.lower():
                 failed_urls += 1
-        
+
         processed_urls = successful_urls + failed_urls
-        
+
         # Calculate progress percentage
         progress = 0
         if total_urls and total_urls > 0:
@@ -216,9 +232,13 @@ async def get_crawl_status(execution_id: str):
             "successful_urls": successful_urls,
             "failed_urls": failed_urls,
             "progress": progress,
-            "created_at": execution.started_at.isoformat() if execution.started_at else None,
-            "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
-            "error": execution.error
+            "created_at": execution.started_at.isoformat()
+            if execution.started_at
+            else None,
+            "completed_at": execution.completed_at.isoformat()
+            if execution.completed_at
+            else None,
+            "error": execution.error,
         }
     finally:
         db.close()
@@ -244,7 +264,7 @@ async def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0
         table_name = None
         if execution.logs and len(execution.logs) > 0:
             first_log = execution.logs[0]
-            
+
             # New format: dict with metadata
             if isinstance(first_log, dict):
                 metadata = first_log.get("metadata", {})
@@ -260,11 +280,11 @@ async def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0
                         if len(parts) >= 2:
                             table_name = parts[1].strip().split()[0]
                             break
-        
+
         if not table_name:
             raise HTTPException(
-                status_code=404, 
-                detail="Table name not found in execution metadata. Execution may be from old format or incomplete."
+                status_code=404,
+                detail="Table name not found in execution metadata. Execution may be from old format or incomplete.",
             )
     finally:
         db.close()
@@ -278,8 +298,105 @@ async def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0
         "table_name": table_name,
         "results": results,
         "limit": limit,
-        "offset": offset
+        "offset": offset,
     }
+
+
+@router.get("/load-ids")
+async def load_ids_from_file(
+    file_name: str = "", limit: Optional[int] = None, offset: int = 0
+):
+    """
+    Load IDs from a text file in ./scripts/examples directory
+
+    File format: One ID per line
+
+    Example:
+        GET /n8n/load-ids?file_name=zalo_oa_ids.txt&limit=100
+
+    Returns:
+        {
+            "ids": ["123", "456", ...],
+            "total": 1000,
+            "loaded": 100,
+            "offset": 0,
+            "file_name": "zalo_oa_ids.txt"
+        }
+    """
+    import os
+
+    # Base directory (mapped to N8N's /home/node/.n8n-files)
+    base_dir = "/app/scripts/examples"
+    file_path = os.path.join(base_dir, file_name)
+
+    # Security: Prevent directory traversal
+    if ".." in file_name or "/" in file_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid file name. Use simple filename only (no paths)",
+        )
+
+    # Check if file exists
+    if not os.path.exists(file_path):
+        raise HTTPException(
+            status_code=404,
+            detail=f"File not found: {file_name}. Place file in ./scripts/examples/ directory",
+        )
+
+    try:
+        # Read file
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        # Parse IDs (one per line)
+        all_ids = [line.strip() for line in content.split("\n") if line.strip()]
+
+        total_ids = len(all_ids)
+
+        # Apply offset and limit
+        if limit:
+            ids = all_ids[offset : offset + limit]
+        else:
+            ids = all_ids[offset:]
+
+        return {
+            "ids": ids,
+            "total": total_ids,
+            "loaded": len(ids),
+            "offset": offset,
+            "file_name": file_name,
+            "file_path": file_path,
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read file: {str(e)}")
+
+
+@router.post("/load-ids")
+async def load_ids_from_file_post(request: dict):
+    """
+    Load IDs from a text file (POST method for N8N JSON body)
+
+    Request body (JSON):
+        {
+            "file_name": "zalo_oa_ids.txt",
+            "limit": 100,
+            "offset": 0
+        }
+
+    Returns:
+        {
+            "ids": ["123", "456", ...],
+            "total": 1000,
+            "loaded": 100
+        }
+    """
+    file_name = request.get("file_name", "zalo_oa_ids.txt")
+    limit = request.get("limit")
+    offset = request.get("offset", 0)
+
+    # Reuse GET endpoint logic
+    return await load_ids_from_file(file_name=file_name, limit=limit, offset=offset)
 
 
 @router.get("/health")
@@ -302,7 +419,309 @@ async def n8n_health():
         "celery": celery_status,
         "endpoints": {
             "crawl": "/n8n/crawl/dynamic",
+            "crawl_batch_auto": "/n8n/crawl/batch-auto",
             "status": "/n8n/status/{execution_id}",
-            "results": "/n8n/results/{execution_id}"
-        }
+            "results": "/n8n/results/{execution_id}",
+        },
     }
+
+
+@router.post("/crawl/batch-auto")
+async def crawl_batch_auto(
+    table_name: str = "zalo_oa_companies",
+    batch_size: int = 200,
+    url_pattern: str = "https://oa.zalo.me/{id}",
+    selectors: Optional[Dict[str, Any]] = None,
+    enrich_google: bool = True,
+    enrich_website: bool = True,
+    max_concurrent: int = 2,
+    wait_after: int = 3,
+    timeout: int = 90,
+):
+    """
+    Auto-crawl next pending batch from database queue.
+
+    No need to pass IDs - API automatically fetches next batch from crawl_queue table.
+
+    Returns:
+        - execution_id: Celery task ID
+        - batch_number: Current batch number
+        - ids_count: Number of IDs in this batch
+        - status: "started" or "completed" (if all done)
+    """
+    from sqlalchemy import text
+    from datetime import datetime
+
+    db = SessionLocal()
+    try:
+        # Get next pending batch
+        result = db.execute(
+            text("""
+            SELECT zalo_oa_id, batch_number, id
+            FROM crawl_queue
+            WHERE status = 'pending'
+            ORDER BY batch_number, id
+            LIMIT :batch_size
+        """),
+            {"batch_size": batch_size},
+        )
+
+        rows = result.fetchall()
+
+        if not rows:
+            # All batches completed
+            return {
+                "status": "completed",
+                "message": "All batches have been processed",
+                "total_ids": db.execute(
+                    text("SELECT COUNT(*) FROM crawl_queue")
+                ).scalar(),
+                "completed": db.execute(
+                    text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'completed'")
+                ).scalar(),
+                "failed": db.execute(
+                    text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'failed'")
+                ).scalar(),
+            }
+
+        # Extract IDs and batch number
+        ids = [row[0] for row in rows]
+        batch_number = rows[0][1]
+        queue_ids = [row[2] for row in rows]
+
+        # Create execution
+        execution_id = str(uuid.uuid4())
+
+        # Mark as processing - SQLite compatible version
+        # Use IN clause instead of ANY() (PostgreSQL-specific)
+        placeholders = ", ".join([f":id_{i}" for i in range(len(queue_ids))])
+        params = {f"id_{i}": queue_id for i, queue_id in enumerate(queue_ids)}
+        params["exec_id"] = execution_id
+
+        db.execute(
+            text(f"""
+            UPDATE crawl_queue
+            SET status = 'processing',
+                execution_id = :exec_id,
+                started_at = CURRENT_TIMESTAMP
+            WHERE id IN ({placeholders})
+        """),
+            params,
+        )
+
+        # Update batch progress - use CURRENT_TIMESTAMP for SQLite
+        db.execute(
+            text("""
+            UPDATE batch_progress
+            SET current_batch = :batch_num,
+                last_updated = CURRENT_TIMESTAMP
+            WHERE table_name = :table_name
+        """),
+            {"batch_num": batch_number, "table_name": table_name},
+        )
+
+        db.commit()
+
+        # Prepare urls
+        urls = [url_pattern.replace("{id}", str(id_val)) for id_val in ids]
+
+        # Prepare crawl config
+        if selectors is None:
+            selectors = {
+                "company_name": [
+                    "h1",
+                    ".main__name",
+                    "h1.main__name",
+                    ".oa-name",
+                    ".profile-name",
+                    "meta[property='og:title']",
+                    "title",
+                ],
+                "business_type": [".main__profile-type", ".profile-type"],
+                "phone": [
+                    ".profile__list-item a[href^='tel:']",
+                    "a[href^='tel:']",
+                    ".za-profile-phone a",
+                ],
+                "website": [
+                    ".profile__list-item a[href^='http']:not([href^='tel:'])",
+                    ".profile__list-item a[href^='https']",
+                    "a[href^='http']:not([href^='tel:'])",
+                ],
+                "description": [
+                    "div.profile__description",
+                    ".description",
+                    "meta[property='og:description']",
+                ],
+                "zalo_link": ["meta[property='og:url']", "link[rel='canonical']"],
+            }
+
+        crawl_config = {
+            "table_name": table_name,
+            "url_pattern": url_pattern,
+            "ids": ids,
+            "selectors": selectors,
+            "extraction_strategy": "lxml",
+            "enrich_website": enrich_website,
+            "enrich_google": enrich_google,
+            "batch_size": batch_size,
+            "max_concurrent": max_concurrent,
+            "wait_after": wait_after,
+            "extract_emails": True,
+            "extract_phones": True,
+            "use_llm": False,
+            "timeout": timeout,
+        }
+
+        # Save execution to database
+        execution = Execution(
+            id=execution_id,
+            status="queued",
+            logs=[
+                {
+                    "message": f"Batch {batch_number} queued with {len(ids)} IDs",
+                    "metadata": {"batch_number": batch_number},
+                }
+            ],
+            started_at=datetime.now(),
+        )
+        db.add(execution)
+        db.commit()
+
+        # Start Celery task
+        task = run_dynamic_batch_crawl_task.apply_async(
+            args=[
+                execution_id,
+                urls,
+                ids,
+                crawl_config,
+                batch_size,
+                max_concurrent,
+            ],
+            queue="batch_crawls",
+        )
+
+        # Get progress stats
+        progress = db.execute(
+            text("""
+            SELECT
+                total_ids,
+                total_batches,
+                completed_batches,
+                failed_batches,
+                current_batch
+            FROM batch_progress
+            WHERE table_name = :table_name
+        """),
+            {"table_name": table_name},
+        ).fetchone()
+
+        return {
+            "status": "started",
+            "execution_id": execution_id,
+            "batch_number": batch_number,
+            "ids_count": len(ids),
+            "celery_task_id": task.id,
+            "progress": {
+                "current_batch": batch_number,
+                "total_batches": progress[1] if progress else 0,
+                "completed_batches": progress[2] if progress else 0,
+                "failed_batches": progress[3] if progress else 0,
+                "progress_percent": round(
+                    (progress[2] / progress[1] * 100)
+                    if progress and progress[1] > 0
+                    else 0,
+                    1,
+                ),
+            },
+        }
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Failed to start batch crawl: {str(e)}"
+        )
+    finally:
+        db.close()
+
+
+@router.post("/update-queue-status/{execution_id}")
+async def update_queue_status(execution_id: str, table_name: str = "zalo_oa_companies"):
+    """
+    Update queue status after batch completion (SQLite-compatible alternative to PostgreSQL node).
+
+    Called by N8N after batch crawl completes.
+
+    Args:
+        execution_id: The execution ID to update
+        table_name: Table name for progress tracking
+
+    Returns:
+        Updated progress stats
+    """
+    from sqlalchemy import text
+
+    db = SessionLocal()
+    try:
+        # Update crawl_queue: mark as completed
+        db.execute(
+            text("""
+            UPDATE crawl_queue
+            SET status = 'completed',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE execution_id = :exec_id
+        """),
+            {"exec_id": execution_id},
+        )
+
+        # Update batch_progress: increment completed_batches
+        db.execute(
+            text("""
+            UPDATE batch_progress
+            SET completed_batches = completed_batches + 1,
+                last_updated = CURRENT_TIMESTAMP
+            WHERE table_name = :table_name
+        """),
+            {"table_name": table_name},
+        )
+
+        db.commit()
+
+        # Get updated progress
+        progress = db.execute(
+            text("""
+            SELECT
+                total_ids,
+                total_batches,
+                completed_batches,
+                failed_batches
+            FROM batch_progress
+            WHERE table_name = :table_name
+        """),
+            {"table_name": table_name},
+        ).fetchone()
+
+        return {
+            "status": "success",
+            "execution_id": execution_id,
+            "progress": {
+                "total_ids": progress[0] if progress else 0,
+                "total_batches": progress[1] if progress else 0,
+                "completed_batches": progress[2] if progress else 0,
+                "failed_batches": progress[3] if progress else 0,
+                "progress_percent": round(
+                    (progress[2] / progress[1] * 100)
+                    if progress and progress[1] > 0
+                    else 0,
+                    1,
+                ),
+            },
+        }
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500, detail=f"Failed to update queue status: {str(e)}"
+        )
+    finally:
+        db.close()

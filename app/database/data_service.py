@@ -9,6 +9,7 @@ from sqlalchemy import (
     inspect,
     select,
     func,
+    event,
 )
 from sqlalchemy.engine import reflection
 from typing import List, Dict, Any, Optional
@@ -17,9 +18,23 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+def _enable_sqlite_wal(engine):
+    """Enable WAL mode + busy_timeout for SQLite engines"""
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_conn, connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.close()
+
+
 class DataService:
     def __init__(self, db_url: str):
         self.engine = create_engine(db_url)
+        if "sqlite" in db_url:
+            _enable_sqlite_wal(self.engine)
         self.metadata = MetaData()
 
     def list_tables(self) -> List[str]:
@@ -251,20 +266,71 @@ class DataService:
 
                 offset += chunk_size
 
+    def _auto_add_columns(self, table_name: str, data_keys: set):
+        """Auto ALTER TABLE to add new columns when data has keys not in table."""
+        from sqlalchemy import text
+
+        inspector = inspect(self.engine)
+        existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
+        new_keys = data_keys - existing_cols
+
+        if new_keys:
+            with self.engine.begin() as conn:
+                for key in new_keys:
+                    try:
+                        conn.execute(
+                            text(f'ALTER TABLE "{table_name}" ADD COLUMN "{key}" TEXT')
+                        )
+                        logger.info(
+                            f"[AutoSchema] Added column '{key}' to {table_name}"
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"[AutoSchema] Failed to add column '{key}': {e}"
+                        )
+            # Refresh metadata cache
+            self.metadata.clear()
+
+    def _ensure_unique_index(self, table_name: str, column: str = "source_url"):
+        """Create a UNIQUE INDEX on a column if it doesn't exist (for upsert support)."""
+        from sqlalchemy import text
+
+        idx_name = f"uq_{table_name}_{column}"
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text(
+                        f'CREATE UNIQUE INDEX IF NOT EXISTS "{idx_name}" '
+                        f'ON "{table_name}" ("{column}")'
+                    )
+                )
+        except Exception as e:
+            logger.debug(f"[AutoSchema] Unique index on {column}: {e}")
+
     def insert_data(self, table_name: str, data: Dict[str, Any]):
+        """Insert or update a single row. Uses source_url as dedup key (upsert)."""
+        from sqlalchemy import text
+
         inspector = inspect(self.engine)
         if not inspector.has_table(table_name):
             logger.warning(f"Table {table_name} does not exist. Skipping insert.")
             return False
 
+        # Auto-add new columns if data has new keys
+        self._auto_add_columns(table_name, set(data.keys()))
+
+        # Ensure unique index on source_url for upsert
+        if "source_url" in data:
+            self._ensure_unique_index(table_name, "source_url")
+
         table = Table(table_name, self.metadata, autoload_with=self.engine)
 
         # Convert lists to JSON strings for SQLite compatibility
         import json
+
         cleaned_data = {}
         for k, v in data.items():
             if isinstance(v, (list, dict)):
-                # Convert list/dict to JSON string
                 cleaned_data[k] = json.dumps(v, ensure_ascii=False)
             else:
                 cleaned_data[k] = v
@@ -275,9 +341,111 @@ class DataService:
         if not valid_data:
             return False
 
-        with self.engine.begin() as conn:  # Use begin for transaction
-            conn.execute(table.insert().values(**valid_data))
+        # Use SQLite upsert: INSERT OR REPLACE
+        col_names = list(valid_data.keys())
+        placeholders = ", ".join([f":{c}" for c in col_names])
+        cols_str = ", ".join([f'"{c}"' for c in col_names])
+        # ON CONFLICT update all fields except source_url
+        update_cols = [c for c in col_names if c != "source_url"]
+
+        if "source_url" in valid_data and update_cols:
+            update_set = ", ".join([f'"{c}" = excluded."{c}"' for c in update_cols])
+            sql = (
+                f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders}) '
+                f'ON CONFLICT("source_url") DO UPDATE SET {update_set}'
+            )
+        else:
+            sql = f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders})'
+
+        with self.engine.begin() as conn:
+            conn.execute(text(sql), valid_data)
         return True
+
+    def bulk_insert_data(self, table_name: str, rows: List[Dict[str, Any]]) -> int:
+        """
+        Insert multiple rows in a single transaction (batch write).
+
+        Much more efficient than calling insert_data() per row.
+        Reduces SQLite lock contention from N transactions to 1.
+
+        Args:
+            table_name: Target table name
+            rows: List of dicts, each dict is one row
+
+        Returns:
+            Number of rows inserted
+        """
+        if not rows:
+            return 0
+
+        inspector = inspect(self.engine)
+        if not inspector.has_table(table_name):
+            # Auto-create table from first row
+            self.ensure_table_exists(table_name, sample_data=rows[0])
+
+        # Auto-add new columns from all rows
+        all_data_keys = set()
+        for row in rows:
+            all_data_keys.update(row.keys())
+        self._auto_add_columns(table_name, all_data_keys)
+
+        # Ensure unique index on source_url for upsert
+        has_source_url = any("source_url" in row for row in rows)
+        if has_source_url:
+            self._ensure_unique_index(table_name, "source_url")
+
+        table = Table(table_name, self.metadata, autoload_with=self.engine)
+        col_names = {c.name for c in table.columns}
+
+        import json
+
+        cleaned_rows = []
+        for row in rows:
+            cleaned = {}
+            for k, v in row.items():
+                if k not in col_names:
+                    continue
+                if isinstance(v, (list, dict)):
+                    cleaned[k] = json.dumps(v, ensure_ascii=False)
+                else:
+                    cleaned[k] = v
+            if cleaned:
+                cleaned_rows.append(cleaned)
+
+        if not cleaned_rows:
+            return 0
+
+        # Normalize: all rows must have the same keys for bulk insert
+        all_keys = set()
+        for row in cleaned_rows:
+            all_keys.update(row.keys())
+        for row in cleaned_rows:
+            for key in all_keys:
+                if key not in row:
+                    row[key] = None
+
+        # Use upsert (INSERT OR REPLACE) if source_url exists
+        from sqlalchemy import text
+
+        col_list = sorted(all_keys)  # consistent column order
+        cols_str = ", ".join([f'"{c}"' for c in col_list])
+        placeholders = ", ".join([f":{c}" for c in col_list])
+        update_cols = [c for c in col_list if c != "source_url"]
+
+        if has_source_url and update_cols:
+            update_set = ", ".join([f'"{c}" = excluded."{c}"' for c in update_cols])
+            sql = (
+                f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders}) '
+                f'ON CONFLICT("source_url") DO UPDATE SET {update_set}'
+            )
+        else:
+            sql = f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders})'
+
+        with self.engine.begin() as conn:
+            conn.execute(text(sql), cleaned_rows)
+
+        logger.info(f"[BulkUpsert] Upserted {len(cleaned_rows)} rows into {table_name}")
+        return len(cleaned_rows)
 
     def get_execution_data(self, execution_id: str) -> List[Dict[str, Any]]:
         """

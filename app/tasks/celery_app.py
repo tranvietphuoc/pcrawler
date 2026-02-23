@@ -43,6 +43,7 @@ celery_app.conf.result_backend_retry_delay = 1  # Minimal delay
 celery_app.conf.result_backend_retry_jitter = False  # Disable jitter
 celery_app.conf.task_routes = {
     "app.worker.run_batch_crawl_task": {"queue": "batch_crawls"},
+    "app.worker.run_dynamic_batch_crawl_task": {"queue": "batch_crawls"},
     "app.worker.run_simple_crawl_task": {"queue": "default"},
     "app.worker.run_list_crawl_task": {"queue": "default"},
 }
