@@ -23,7 +23,31 @@ class BrowserService:
     _playwright: Optional[Playwright] = None
     _browser: Optional[Browser] = None
     _active_contexts: set = set()
-    _lock = asyncio.Lock()
+    _lock: Optional[asyncio.Lock] = None
+
+    @classmethod
+    def _get_lock(cls) -> asyncio.Lock:
+        """Get or create lock bound to current event loop"""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        # Recreate lock if it doesn't exist or is bound to a dead loop
+        if cls._lock is None:
+            cls._lock = asyncio.Lock()
+        else:
+            try:
+                # Test if lock is usable in current loop
+                if (
+                    hasattr(cls._lock, "_loop")
+                    and cls._lock._loop is not None
+                    and cls._lock._loop != loop
+                ):
+                    cls._lock = asyncio.Lock()
+            except Exception:
+                cls._lock = asyncio.Lock()
+        return cls._lock
 
     def __init__(self):
         # User Agent rotation
@@ -40,20 +64,34 @@ class BrowserService:
 
     async def _ensure_browser(self):
         """Lazy init of Playwright and Browser, auto-recover if crashed"""
-        async with self._lock:
+        async with self._get_lock():
             if not self._playwright:
                 logger.info("[BrowserService] Starting Playwright...")
                 self._playwright = await async_playwright().start()
 
-            # Check if browser is still alive, re-launch if crashed
+            # Check if browser is still alive AND responsive
             if self._browser:
                 try:
-                    # Test if browser is responsive
                     if not self._browser.is_connected():
                         logger.warning(
                             "[BrowserService] Browser disconnected, re-launching..."
                         )
                         self._browser = None
+                    else:
+                        # Real health check: try to create a test context
+                        test_ctx = await asyncio.wait_for(
+                            self._browser.new_context(), timeout=5
+                        )
+                        await test_ctx.close()
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "[BrowserService] Browser unresponsive (zombie), force re-launching..."
+                    )
+                    try:
+                        await self._browser.close()
+                    except Exception:
+                        pass
+                    self._browser = None
                 except Exception:
                     logger.warning(
                         "[BrowserService] Browser check failed, re-launching..."
@@ -116,16 +154,36 @@ class BrowserService:
 
     async def cleanup(self):
         """Global cleanup (shutdown browser)"""
-        async with self._lock:
+        async with self._get_lock():
+            # Close all active contexts first
+            for ctx in list(self._active_contexts):
+                try:
+                    await ctx.close()
+                except Exception:
+                    pass
+            self._active_contexts.clear()
+
             if self._browser:
                 logger.info("[BrowserService] Closing Browser...")
-                await self._browser.close()
+                try:
+                    await self._browser.close()
+                except Exception:
+                    pass
                 self._browser = None
 
             if self._playwright:
                 logger.info("[BrowserService] Stopping Playwright...")
-                await self._playwright.stop()
+                try:
+                    await self._playwright.stop()
+                except Exception:
+                    pass
                 self._playwright = None
+
+    async def restart(self):
+        """Force restart browser (call between batches to prevent zombie)"""
+        logger.info("[BrowserService] Restarting browser...")
+        await self.cleanup()
+        # Browser will be re-created lazily on next create_context()
 
 
 class BrowserPool:
@@ -174,13 +232,13 @@ class BrowserPool:
             except Exception:
                 # Page is stale, close and create fresh
                 await self._service.close_context(context)
-                async with self._lock:
+                async with self._get_lock():
                     self._created -= 1
         except asyncio.QueueEmpty:
             pass
 
         # Create new if under limit
-        async with self._lock:
+        async with self._get_lock():
             if self._created < self.max_size:
                 self._created += 1
                 context, page = await self._service.create_context(proxy=proxy)
@@ -197,7 +255,7 @@ class BrowserPool:
             return context, page
         except Exception:
             await self._service.close_context(context)
-            async with self._lock:
+            async with self._get_lock():
                 self._created -= 1
             return await self.acquire(proxy=proxy)
 
@@ -219,12 +277,12 @@ class BrowserPool:
             except asyncio.QueueFull:
                 # Pool is full, just close it
                 await self._service.close_context(context)
-                async with self._lock:
+                async with self._get_lock():
                     self._created -= 1
         except Exception as e:
             logger.warning(f"[BrowserPool] Error releasing context: {e}")
             await self._service.close_context(context)
-            async with self._lock:
+            async with self._get_lock():
                 self._created -= 1
 
     async def close(self):
@@ -236,7 +294,7 @@ class BrowserPool:
             except asyncio.QueueEmpty:
                 break
         await self._service.cleanup()
-        async with self._lock:
+        async with self._get_lock():
             self._created = 0
         logger.info("[BrowserPool] All contexts closed")
 

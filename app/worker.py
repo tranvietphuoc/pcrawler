@@ -1,7 +1,6 @@
 import os
 import asyncio
-
-from app.engine.crawl import crawl_url, crawl_list_page
+from app.engine.crawl import crawl_url
 from app.database.models import Execution, SessionLocal
 from datetime import datetime
 
@@ -264,7 +263,7 @@ def run_batch_crawl_task(
 # ============================================================================
 
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, soft_time_limit=1800, time_limit=2100)
 def run_dynamic_batch_crawl_task(
     self,
     exec_id: str,
@@ -380,11 +379,15 @@ def run_dynamic_batch_crawl_task(
 
                     for attempt in range(max_retries):
                         try:
-                            data = await crawl_url(
-                                url=url,
-                                config=crawl_config,
-                                execution_id=f"{exec_id}_{overall_idx}",
-                                table_name=table_name,
+                            # Per-URL timeout: 2 min max (includes fetch + enrich)
+                            data = await asyncio.wait_for(
+                                crawl_url(
+                                    url=url,
+                                    config=crawl_config,
+                                    execution_id=f"{exec_id}_{overall_idx}",
+                                    table_name=table_name,
+                                ),
+                                timeout=120,
                             )
 
                             # Thêm metadata
@@ -393,11 +396,16 @@ def run_dynamic_batch_crawl_task(
                             data["crawled_at"] = datetime.utcnow().isoformat()
 
                             # Buffer instead of direct insert
+                            should_flush = False
                             async with buffer_lock:
                                 result_buffer.append(data)
-                                # Auto-flush when buffer is full
+                                # Check if buffer is full
                                 if len(result_buffer) >= flush_size:
-                                    await flush_buffer()
+                                    should_flush = True
+
+                            # Flush outside the lock to prevent asyncio.Lock deadlock
+                            if should_flush:
+                                await flush_buffer()
 
                             log(f"[{overall_idx}/{len(urls)}] ✅ Buffered: {url}")
                             return {"status": "success", "url": url}
@@ -458,6 +466,15 @@ def run_dynamic_batch_crawl_task(
         )
         log(f"Data saved to table: {table_name}")
 
+        # Restart Playwright browser to prevent zombie processes
+        try:
+            from app.engine.crawl import browser_service
+
+            await browser_service.restart()
+            log("🔄 Browser restarted for next batch")
+        except Exception as e:
+            log(f"⚠️ Browser restart failed (non-critical): {e}")
+
         return {
             "total": len(urls),
             "success": total_success,
@@ -473,6 +490,38 @@ def run_dynamic_batch_crawl_task(
 
         update_execution_status(exec_id, "completed", logs=collected_logs)
 
+        # Directly update crawl_queue: mark items as completed
+        # This ensures consistency even if N8N fails to call /update-queue-status
+        try:
+            from sqlalchemy import text
+
+            db = SessionLocal()
+            db.execute(
+                text("""
+                UPDATE crawl_queue
+                SET status = 'completed',
+                    completed_at = CURRENT_TIMESTAMP
+                WHERE execution_id = :exec_id
+            """),
+                {"exec_id": exec_id},
+            )
+            # Update batch_progress
+            db.execute(
+                text("""
+                UPDATE batch_progress
+                SET completed_batches = completed_batches + 1,
+                    last_updated = CURRENT_TIMESTAMP
+                WHERE table_name = :table_name
+            """),
+                {"table_name": table_name},
+            )
+            db.commit()
+            print(f"[Celery] Updated crawl_queue to 'completed' for exec_id={exec_id}")
+        except Exception as queue_err:
+            print(f"[Celery] Warning: Failed to update crawl_queue: {queue_err}")
+        finally:
+            db.close()
+
         return {"status": "success", **result, "logs_count": len(collected_logs)}
 
     except Exception as e:
@@ -482,4 +531,34 @@ def run_dynamic_batch_crawl_task(
         print(f"[Celery] Dynamic batch crawl error {exec_id}: {err_msg}")
         log(f"Critical Error: {str(e)}")
         update_execution_status(exec_id, "failed", error=err_msg, logs=collected_logs)
+
+        # Mark crawl_queue items as failed too
+        try:
+            from sqlalchemy import text
+
+            db = SessionLocal()
+            db.execute(
+                text("""
+                UPDATE crawl_queue
+                SET status = 'failed',
+                    completed_at = CURRENT_TIMESTAMP
+                WHERE execution_id = :exec_id
+            """),
+                {"exec_id": exec_id},
+            )
+            db.execute(
+                text("""
+                UPDATE batch_progress
+                SET failed_batches = failed_batches + 1,
+                    last_updated = CURRENT_TIMESTAMP
+                WHERE table_name = :table_name
+            """),
+                {"table_name": table_name},
+            )
+            db.commit()
+        except Exception:
+            pass
+        finally:
+            db.close()
+
         raise e

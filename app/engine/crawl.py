@@ -20,6 +20,7 @@ from app.engine.browser_service import BrowserService
 from app.database.data_service import DataService
 from app.engine.utils.rate_limiter import polite_delay
 from app.engine.utils.robots_checker import check_robots, get_recommended_delay
+from app.engine.utils.proxy_manager import proxy_manager, init_proxy_manager
 import os
 from datetime import datetime
 import logging
@@ -49,6 +50,9 @@ except ImportError:
 
 # Shared browser service (singleton pattern)
 browser_service = BrowserService()
+
+# Initialize proxy manager from environment
+init_proxy_manager()
 
 # User agents for httpx fast fetcher
 _HTTPX_USER_AGENTS = [
@@ -300,17 +304,22 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
                 lxml_rules.append({"name": field_name, **selector})
             elif isinstance(selector, list):
                 # List of fallback selectors - try each until one works
-                # Use the first selector as primary, rest as fallbacks
                 for idx, sel in enumerate(selector):
+                    if not isinstance(sel, str):
+                        logger.warning(
+                            f"[parse_page] Skipping non-string selector for "
+                            f"'{field_name}' at index {idx}: {sel!r} (type: {type(sel).__name__})"
+                        )
+                        continue
                     lxml_rules.append(
                         {
                             "name": field_name,
                             "selector": sel,
                             "method": "xpath" if sel.startswith("//") else "css",
-                            "fallback_priority": idx,  # Lower = higher priority
+                            "fallback_priority": idx,
                         }
                     )
-            else:
+            elif isinstance(selector, str):
                 # Simple CSS selector (string)
                 lxml_rules.append(
                     {
@@ -318,6 +327,12 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
                         "selector": selector,
                         "method": "xpath" if selector.startswith("//") else "css",
                     }
+                )
+            else:
+                # Not a valid selector type (int, bool, etc.) - skip
+                logger.warning(
+                    f"[parse_page] Skipping invalid selector for "
+                    f"'{field_name}': {selector!r} (type: {type(selector).__name__})"
                 )
 
         extraction_config["lxml_rules"] = lxml_rules
@@ -466,6 +481,11 @@ async def enrich_from_website(
 
     enriched = {}
 
+    # Normalize URL: add scheme if missing
+    if website_url and not website_url.startswith(("http://", "https://")):
+        website_url = "http://" + website_url.lstrip("/")
+        logger.info(f"[Enrich] Normalized URL to: {website_url}")
+
     # Strategy 1: Fast httpx fetch (no JS rendering)
     try:
         html = await fetch_page_fast(
@@ -481,7 +501,9 @@ async def enrich_from_website(
         if use_browser:
             logger.info(f"[Enrich] Retrying {website_url} with Playwright...")
             try:
-                html = await fetch_page(website_url, timeout=timeout * 1000)
+                html = await fetch_page(
+                    website_url, timeout=timeout * 1000, wait_after=3000
+                )
             except Exception as browser_error:
                 logger.warning(
                     f"[Enrich] Playwright also failed for {website_url}: {browser_error}"
@@ -541,40 +563,41 @@ async def enrich_from_website(
             for match in matches:
                 chunk = match.group(0)
                 # Find phone numbers in this chunk
-                phones = re.findall(
-                    r"(?:0|\+84)[\s\-\.]?\d{1,3}[\s\-\.]?\d{3}[\s\-\.]?\d{3,4}", chunk
-                )
+                # Pattern handles: (028) xxx, 09x xxx, +84 xxx, 1900 xxx, 1800 xxx
+                phone_pattern = r"(?:(?:\+?84\s*\(?0?\d{2,3}\)?|\(?0\d{2,3}\)?|1900|1800)[\s\-\.]?(?:\d[\s\-\.]?){4,8})"
+                phones = re.findall(phone_pattern, chunk)
                 for phone in phones:
-                    # Clean phone (remove spaces, dashes, dots)
-                    clean_phone = re.sub(r"[^\d+]", "", phone)
-                    if 10 <= len(clean_phone) <= 12:
+                    # Clean phone (remove spaces, dashes, dots, parentheses)
+                    clean_phone = re.sub(r"[^\d\+]", "", phone)
+                    if 8 <= len(clean_phone) <= 12:
                         candidate_phones.append((clean_phone, 80))  # High priority
 
         # Strategy 3: Phone with good format (has dashes/spaces)
-        formatted_phones = re.findall(
-            r"(?:0|\+84)[\s\-\.]\d{1,3}[\s\-\.]\d{3}[\s\-\.]\d{3,4}", text
-        )
+        phone_pattern = r"(?:(?:\+?84\s*\(?0?\d{2,3}\)?|\(?0\d{2,3}\)?|1900|1800)[\s\-\.]?(?:\d[\s\-\.]?){4,8})"
+        formatted_phones = re.findall(phone_pattern, text)
         for phone in formatted_phones:
-            clean_phone = re.sub(r"[^\d+]", "", phone)
-            if 10 <= len(clean_phone) <= 12:
+            clean_phone = re.sub(r"[^\d\+]", "", phone)
+            if 8 <= len(clean_phone) <= 12:
                 candidate_phones.append((clean_phone, 60))  # Medium-high priority
 
         # Strategy 4: Phone in header/footer/contact sections
         for section in html_soup.find_all(["header", "footer", "nav"]):
             section_text = section.get_text(separator=" ")
-            phones = re.findall(r"(?:0|\+84)\d{9,10}", section_text)
+            phones = re.findall(phone_pattern, section_text)
             for phone in phones:
-                if 10 <= len(phone) <= 12:
-                    candidate_phones.append((phone, 70))  # Medium-high priority
+                clean_phone = re.sub(r"[^\d\+]", "", phone)
+                if 8 <= len(clean_phone) <= 12:
+                    candidate_phones.append((clean_phone, 70))  # Medium-high priority
 
         # Strategy 5: Plain phone numbers (lowest priority - might be tax ID)
-        plain_phones = re.findall(r"(?:0|\+84)\d{9,10}", text)
+        plain_phones = re.findall(r"(?:0|\+84)\d{9,10}|(?:1900|1800)\d{4,6}", text)
         for phone in plain_phones:
-            if 10 <= len(phone) <= 12:
+            clean_phone = re.sub(r"[^\d\+]", "", phone)
+            if 8 <= len(clean_phone) <= 12:
                 # Check if it's likely a tax ID (10-13 consecutive digits with no formatting)
                 # Tax IDs are usually in specific patterns, skip if too long
-                if len(phone) == 10 or len(phone) == 11:
-                    candidate_phones.append((phone, 20))  # Low priority
+                if len(clean_phone) == 10 or len(clean_phone) == 11:
+                    candidate_phones.append((clean_phone, 20))  # Low priority
 
         # Remove duplicates and sort by priority
         phone_dict = {}
@@ -602,6 +625,8 @@ async def enrich_from_website(
         """Check if number is likely a real phone vs tax ID/account number"""
         # Vietnamese phone numbers start with specific prefixes
         valid_prefixes = [
+            "1900",
+            "1800",
             "090",
             "091",
             "092",
@@ -739,7 +764,11 @@ async def enrich_from_website(
             f"[Enrich] No contact info found with httpx, retrying {website_url} with Playwright..."
         )
         try:
-            browser_html = await fetch_page(website_url, timeout=timeout * 1000)
+            browser_html = await fetch_page(
+                website_url,
+                timeout=timeout * 1000,
+                wait_after=3000,  # Wait 3s for JS frameworks (React/Vue) to render content
+            )
             browser_soup = BeautifulSoup(browser_html, "html.parser")
 
             # Remove scripts again
@@ -1450,25 +1479,31 @@ async def enrich_from_google_search(
     Search for company website using DuckDuckGo (primary) or Brave Search (fallback),
     then crawl it for contact info.
 
-    Priority:
-    1. DuckDuckGo (unlimited free, easy to scrape)
-    2. Brave Search (free 2000/month, API-based)
-    3. Skip if both fail
-
-    Extraction Strategy:
-    1. Try fast httpx fetch first
-    2. If no contact info found AND use_browser_fallback=True, retry with Playwright
-
-    Args:
-        company_name: Company name to search
-        proxy: Optional proxy config
-        timeout: Timeout in seconds
-        use_browser_fallback: If True, retry with Playwright when httpx finds nothing
-
-    Returns:
-        Dict with enriched data (website, email, phone_website, facebook)
+    Includes circuit breaker: auto-skips after 10 consecutive search failures
+    to avoid wasting time when search engines are down/blocked.
     """
     enriched = {}
+
+    # Circuit breaker: skip if too many consecutive failures
+    if not hasattr(enrich_from_google_search, "_consecutive_failures"):
+        enrich_from_google_search._consecutive_failures = 0
+        enrich_from_google_search._circuit_open_at = 0
+
+    import time as _time
+
+    if enrich_from_google_search._consecutive_failures >= 10:
+        # Check if enough time has passed to retry (5 minutes cooldown)
+        elapsed = _time.time() - enrich_from_google_search._circuit_open_at
+        if elapsed < 300:
+            logger.debug(
+                f"[Enrich] Circuit breaker OPEN - skipping search for '{company_name}' "
+                f"({int(300 - elapsed)}s until retry)"
+            )
+            return enriched
+        else:
+            # Reset circuit breaker
+            logger.info("[Enrich] Circuit breaker RESET - retrying searches")
+            enrich_from_google_search._consecutive_failures = 0
 
     # Step 1: Try DuckDuckGo search first (unlimited free)
     website_url = await duckduckgo_search_first_result(company_name, timeout=10)
@@ -1480,12 +1515,22 @@ async def enrich_from_google_search(
         )
         website_url = await brave_search_first_result(company_name)
 
-    # Step 3: If both failed, give up
+    # Step 3: If both failed, update circuit breaker and give up
     if not website_url:
+        enrich_from_google_search._consecutive_failures += 1
+        if enrich_from_google_search._consecutive_failures >= 10:
+            enrich_from_google_search._circuit_open_at = _time.time()
+            logger.warning(
+                "[Enrich] Circuit breaker OPENED after 10 consecutive search failures. "
+                "Skipping Google enrichment for 5 minutes."
+            )
         logger.info(
             f"[Enrich] No search results for '{company_name}' (tried DuckDuckGo + Brave)"
         )
         return enriched
+
+    # Search succeeded - reset circuit breaker
+    enrich_from_google_search._consecutive_failures = 0
 
     # Save the discovered website
     enriched["website"] = website_url
@@ -1522,23 +1567,113 @@ async def _crawl_url_impl(
     use_browser = config.get("use_browser", True)  # Default: use browser
     timeout_sec = config.get("timeout", 60)
 
-    if use_browser:
-        timeout_ms = timeout_sec * 1000
-        html = await fetch_page(
-            url,
-            wait_after=config.get("wait_after", 0),
-            proxy=config.get("proxy"),
-            timeout=timeout_ms,
-        )
-    else:
-        html = await fetch_page_fast(
-            url,
-            proxy=config.get("proxy"),
-            timeout=timeout_sec,
-        )
+    # Proxy selection: use explicit proxy from config, or auto-rotate if enabled
+    proxy = config.get("proxy")
+    proxy_server_url = None  # Track for health reporting
+    if not proxy and config.get("use_proxy_rotation", False) and proxy_manager.enabled:
+        proxy = proxy_manager.get_proxy()
+        if proxy:
+            proxy_server_url = proxy.get("server")
+            logger.info(f"[ProxyRotation] Using proxy: {proxy_server_url}")
 
-    # Step 2: Parse
-    data = await parse_page(html, config)
+    try:
+        if use_browser:
+            timeout_ms = timeout_sec * 1000
+            html = await fetch_page(
+                url,
+                wait_after=config.get("wait_after", 0),
+                proxy=proxy,
+                timeout=timeout_ms,
+            )
+        else:
+            html = await fetch_page_fast(
+                url,
+                proxy=proxy,
+                timeout=timeout_sec,
+            )
+
+        # Mark proxy as successful
+        if proxy_server_url:
+            proxy_manager.mark_success(proxy_server_url)
+
+    except Exception as e:
+        # Mark proxy as failed for health tracking
+        if proxy_server_url:
+            proxy_manager.mark_failed(proxy_server_url, str(e))
+        raise
+
+    # Step 2: Parse - sanitize config to prevent non-selector fields from
+    # leaking into selectors dict (can happen if FastAPI misparses JSON body)
+    parse_config = dict(config)
+    if "selectors" in parse_config and isinstance(parse_config["selectors"], dict):
+        # Known config keys that are NOT selectors
+        _NON_SELECTOR_KEYS = {
+            "table_name",
+            "url_pattern",
+            "ids",
+            "extraction_strategy",
+            "enrich_website",
+            "enrich_google",
+            "batch_size",
+            "max_concurrent",
+            "wait_after",
+            "extract_emails",
+            "extract_phones",
+            "use_llm",
+            "timeout",
+            "use_browser",
+            "use_proxy_rotation",
+            "proxy",
+            "llm_prompt",
+            "schema_def",
+            "strategy",
+            "use_cache",
+        }
+        raw_selectors = parse_config["selectors"]
+        contaminated_keys = [k for k in raw_selectors if k in _NON_SELECTOR_KEYS]
+        if contaminated_keys:
+            logger.warning(
+                f"[crawl_url] Selectors contaminated with config keys: {contaminated_keys}. "
+                f"Filtering them out and applying defaults."
+            )
+            # Remove non-selector keys
+            clean_selectors = {
+                k: v for k, v in raw_selectors.items() if k not in _NON_SELECTOR_KEYS
+            }
+            # If after cleaning there are no real selectors, use Zalo OA defaults
+            if not clean_selectors:
+                clean_selectors = {
+                    "company_name": [
+                        "h1",
+                        ".main__name",
+                        "h1.main__name",
+                        ".oa-name",
+                        ".profile-name",
+                        "meta[property='og:title']",
+                        "title",
+                    ],
+                    "business_type": [".main__profile-type", ".profile-type"],
+                    "phone": [
+                        ".profile__list-item a[href^='tel:']",
+                        "a[href^='tel:']",
+                        ".za-profile-phone a",
+                    ],
+                    "website": [
+                        ".profile__list-item a[href^='http']:not([href^='tel:'])",
+                        ".profile__list-item a[href^='https']",
+                        "a[href^='http']:not([href^='tel:'])",
+                    ],
+                    "description": [
+                        "div.profile__description",
+                        ".description",
+                        "meta[property='og:description']",
+                    ],
+                    "zalo_link": ["meta[property='og:url']", "link[rel='canonical']"],
+                }
+                logger.info("[crawl_url] Applied default Zalo OA selectors")
+            parse_config["selectors"] = clean_selectors
+
+    data = await parse_page(html, parse_config)
 
     # Step 2.5: Enrich from website (if website found and enabled)
     if config.get("enrich_website", False) and data.get("website"):

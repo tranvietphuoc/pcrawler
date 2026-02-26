@@ -38,7 +38,7 @@ services:
   worker-batch:
     <<: *python-base
     container_name: pcrawler-worker-batch
-    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=prefork", "--concurrency=4", "-Q", "batch_crawls", "-n", "batch@%h"]
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=solo", "-Q", "batch_crawls", "-n", "batch@%h"]
     depends_on:
       - redis
 
@@ -100,14 +100,21 @@ services:
       - pcrawler-network
 
   # ============================================================================
-  # Public Access (Cloudflare Tunnel)
+  # Public Access (Tunnel)
   # ============================================================================
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: pcrawler-cloudflared
-    command: tunnel --url http://n8n:5678
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: pcrawler-ngrok
     restart: unless-stopped
+    command:
+      - "http"
+      - "--url=${NGROK_DOMAIN:-directly-premium-buffalo.ngrok-free.app}"
+      - "n8n:5678"
+    environment:
+      # Lấy Auth Token từ https://dashboard.ngrok.com/get-started/your-authtoken
+      - NGROK_AUTHTOKEN=1ZQwhLTAuU5BnlZAVFIr4d8Pmuk_5SB4eLXFhg6x6eMT1xPYw
+      - NGROK_DOMAIN=directly-premium-buffalo.ngrok-free.app
     depends_on:
       - n8n
     networks:

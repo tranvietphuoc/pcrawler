@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 # Import metrics if available
 try:
     from app.engine.utils.metrics import record_rate_limit_wait
+
     METRICS_ENABLED = True
 except ImportError:
     METRICS_ENABLED = False
@@ -42,7 +43,7 @@ class RateLimiter:
         min_delay: float = 1.0,
         max_delay: float = 3.0,
         requests_per_domain: int = 10,
-        time_window: float = 60.0
+        time_window: float = 60.0,
     ):
         """
         Args:
@@ -65,6 +66,7 @@ class RateLimiter:
     def _get_domain(self, url: str) -> str:
         """Extract domain from URL"""
         from urllib.parse import urlparse
+
         parsed = urlparse(url)
         return parsed.netloc
 
@@ -74,7 +76,8 @@ class RateLimiter:
         cutoff_time = current_time - self.time_window
 
         self._request_counts[domain] = [
-            req_time for req_time in self._request_counts[domain]
+            req_time
+            for req_time in self._request_counts[domain]
             if req_time > cutoff_time
         ]
 
@@ -99,8 +102,7 @@ class RateLimiter:
 
             if wait_time > 0:
                 logger.warning(
-                    f"Rate limit reached for {domain}. "
-                    f"Waiting {wait_time:.2f}s"
+                    f"Rate limit reached for {domain}. Waiting {wait_time:.2f}s"
                 )
                 await asyncio.sleep(wait_time)
                 current_time = time.time()
@@ -140,26 +142,38 @@ _global_rate_limiter: Optional[RateLimiter] = None
 
 
 def get_rate_limiter(
-    min_delay: float = 1.0,
-    max_delay: float = 3.0,
-    requests_per_domain: int = 10,
-    time_window: float = 60.0
+    min_delay: float = None,
+    max_delay: float = None,
+    requests_per_domain: int = None,
+    time_window: float = None,
 ) -> RateLimiter:
     """
-    Get or create global rate limiter
+    Get or create global rate limiter.
 
-    Example:
-        rate_limiter = get_rate_limiter(min_delay=2.0, max_delay=5.0)
-        await rate_limiter.wait_if_needed(url)
+    Configurable via environment variables:
+        RATE_LIMIT_MIN_DELAY: Min delay between requests (default: 0.5s)
+        RATE_LIMIT_MAX_DELAY: Max delay between requests (default: 1.5s)
+        RATE_LIMIT_REQUESTS: Max requests per domain per window (default: 30)
+        RATE_LIMIT_WINDOW: Time window in seconds (default: 60)
     """
+    import os
+
     global _global_rate_limiter
 
     if _global_rate_limiter is None:
+        _min = min_delay or float(os.getenv("RATE_LIMIT_MIN_DELAY", "0.5"))
+        _max = max_delay or float(os.getenv("RATE_LIMIT_MAX_DELAY", "1.5"))
+        _reqs = requests_per_domain or int(os.getenv("RATE_LIMIT_REQUESTS", "30"))
+        _window = time_window or float(os.getenv("RATE_LIMIT_WINDOW", "60"))
+
         _global_rate_limiter = RateLimiter(
-            min_delay=min_delay,
-            max_delay=max_delay,
-            requests_per_domain=requests_per_domain,
-            time_window=time_window
+            min_delay=_min,
+            max_delay=_max,
+            requests_per_domain=_reqs,
+            time_window=_window,
+        )
+        logger.info(
+            f"[RateLimiter] Initialized: {_reqs} req/{_window}s, delay={_min}-{_max}s"
         )
 
     return _global_rate_limiter

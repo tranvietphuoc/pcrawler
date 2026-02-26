@@ -8,8 +8,12 @@ from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 from app.worker import run_dynamic_batch_crawl_task
 from app.database.models import Execution, SessionLocal
+from app.engine.utils.proxy_manager import proxy_manager
 from datetime import datetime
 import uuid
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -53,6 +57,9 @@ class DynamicCrawlRequest(BaseModel):
 
     # Optional workflow metadata
     workflow_id: Optional[str] = None
+
+    # Proxy rotation
+    use_proxy_rotation: bool = False  # Enable automatic proxy rotation
 
 
 @router.post("/crawl/dynamic")
@@ -98,6 +105,7 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
         ],
         "wait_after": request.wait_after,
         "timeout": request.timeout,
+        "use_proxy_rotation": request.use_proxy_rotation,
     }
 
     # Add LLM prompt if provided
@@ -417,27 +425,72 @@ async def n8n_health():
         "service": "N8N Integration",
         "status": "healthy",
         "celery": celery_status,
+        "proxy_rotation": {
+            "enabled": proxy_manager.enabled,
+            "total_proxies": proxy_manager.total_proxies,
+            "active_proxies": proxy_manager.active_proxies,
+        },
         "endpoints": {
             "crawl": "/n8n/crawl/dynamic",
             "crawl_batch_auto": "/n8n/crawl/batch-auto",
             "status": "/n8n/status/{execution_id}",
             "results": "/n8n/results/{execution_id}",
+            "proxy_stats": "/n8n/proxy/stats",
         },
     }
 
 
+@router.get("/proxy/stats")
+async def get_proxy_stats():
+    """Get proxy pool statistics and health info"""
+    return proxy_manager.get_stats()
+
+
+@router.post("/proxy/reload")
+async def reload_proxies(request: dict = None):
+    """
+    Reload proxy list at runtime.
+
+    Body (optional):
+        {
+            "proxies": ["http://p1:8080", "socks5://user:pass@p2:1080"],
+            "file": "/app/config/proxies.txt",
+            "enable": true
+        }
+    """
+    if request and request.get("proxies"):
+        proxy_manager.load_from_list(request["proxies"])
+    elif request and request.get("file"):
+        proxy_manager.load_from_file(request["file"])
+    else:
+        proxy_manager.load_from_env()
+
+    if request and "enable" in request:
+        if request["enable"]:
+            proxy_manager.enable()
+        else:
+            proxy_manager.disable()
+
+    return proxy_manager.get_stats()
+
+
+class BatchAutoRequest(BaseModel):
+    """Request body for batch-auto crawl"""
+
+    table_name: str = "zalo_oa_companies"
+    batch_size: int = 200
+    url_pattern: str = "https://oa.zalo.me/{id}"
+    selectors: Optional[Dict[str, Any]] = None
+    enrich_google: bool = True
+    enrich_website: bool = True
+    max_concurrent: int = 2
+    wait_after: int = 3
+    timeout: int = 90
+    use_proxy_rotation: bool = False
+
+
 @router.post("/crawl/batch-auto")
-async def crawl_batch_auto(
-    table_name: str = "zalo_oa_companies",
-    batch_size: int = 200,
-    url_pattern: str = "https://oa.zalo.me/{id}",
-    selectors: Optional[Dict[str, Any]] = None,
-    enrich_google: bool = True,
-    enrich_website: bool = True,
-    max_concurrent: int = 2,
-    wait_after: int = 3,
-    timeout: int = 90,
-):
+async def crawl_batch_auto(request: BatchAutoRequest):
     """
     Auto-crawl next pending batch from database queue.
 
@@ -452,8 +505,49 @@ async def crawl_batch_auto(
     from sqlalchemy import text
     from datetime import datetime
 
+    # Extract fields from request model
+    table_name = request.table_name
+    batch_size = request.batch_size
+    url_pattern = request.url_pattern
+    selectors = request.selectors
+    enrich_google = request.enrich_google
+    enrich_website = request.enrich_website
+    max_concurrent = request.max_concurrent
+    wait_after = request.wait_after
+    timeout = request.timeout
+    use_proxy_rotation = request.use_proxy_rotation
+
     db = SessionLocal()
     try:
+        # Auto-recover stuck batches: reset 'processing' items older than 30 min
+        db.execute(
+            text("""
+            UPDATE crawl_queue
+            SET status = 'pending',
+                execution_id = NULL,
+                started_at = NULL
+            WHERE status = 'processing'
+              AND started_at < datetime('now', '-30 minutes')
+        """)
+        )
+        recovered = db.execute(text("SELECT changes()")).scalar()
+        if recovered and recovered > 0:
+            logger.warning(
+                f"[batch-auto] Recovered {recovered} stuck items back to pending"
+            )
+        db.commit()
+
+        # Guard: Don't start new batch if one is already running
+        processing_count = db.execute(
+            text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'processing'")
+        ).scalar()
+        if processing_count and processing_count > 0:
+            return {
+                "status": "processing",
+                "message": f"A batch is still running ({processing_count} items processing). Skipping to avoid overlap.",
+                "processing_count": processing_count,
+            }
+
         # Get next pending batch
         result = db.execute(
             text("""
@@ -493,7 +587,6 @@ async def crawl_batch_auto(
         execution_id = str(uuid.uuid4())
 
         # Mark as processing - SQLite compatible version
-        # Use IN clause instead of ANY() (PostgreSQL-specific)
         placeholders = ", ".join([f":id_{i}" for i in range(len(queue_ids))])
         params = {f"id_{i}": queue_id for i, queue_id in enumerate(queue_ids)}
         params["exec_id"] = execution_id
@@ -509,7 +602,7 @@ async def crawl_batch_auto(
             params,
         )
 
-        # Update batch progress - use CURRENT_TIMESTAMP for SQLite
+        # Update batch progress
         db.execute(
             text("""
             UPDATE batch_progress
@@ -571,6 +664,7 @@ async def crawl_batch_auto(
             "extract_phones": True,
             "use_llm": False,
             "timeout": timeout,
+            "use_proxy_rotation": use_proxy_rotation,
         }
 
         # Save execution to database
