@@ -1,0 +1,33 @@
+# config/targets/zalo_oa.yaml
+name: zalo_oa
+table_name: zalo_companies
+db_schema:
+  - name: id
+    type: Integer
+    primary_key: true
+  - name: company_name
+    type: String
+  - name: phone
+    type: String
+  - name: email
+    type: String
+  - name: address
+    type: Text
+
+strategy:
+  extraction_strategy: lxml
+  max_concurrent: 5
+  wait_after: 0
+  timeout: 60
+  use_browser: true
+
+selectors:
+  company_name:
+    selector: "h1.profile-name"
+  phone:
+    selector: "a[href^='tel:']"
+    attr: "href"
+  email:
+    selector: ".email-link"
+  address:
+    selector: ".oa-address"

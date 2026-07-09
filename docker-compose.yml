@@ -1,0 +1,89 @@
+services:
+  # Base configuration for all python services
+  x-python-base: &python-base
+    build:
+      context: .
+      target: ${DOCKER_TARGET:-development}
+    volumes:
+      - .:/app:z
+      - ./data:/app/data:z
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
+      - C_FORCE_ROOT=true
+      - PREFECT_API_URL=http://prefect:4200/api
+    networks:
+      - pcrawler-network
+
+  api:
+    <<: *python-base
+    container_name: pcrawler-api
+    command:
+      [
+        "uvicorn",
+        "app.api.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--reload",
+      ]
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+
+  worker:
+    <<: *python-base
+    container_name: pcrawler-worker
+    restart: unless-stopped
+    command:
+      [
+        "taskiq",
+        "worker",
+        "app.tasks.broker:broker",
+        "app.worker",
+      ]
+    depends_on:
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    container_name: pcrawler-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - pcrawler-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  prefect:
+    image: prefecthq/prefect:3-latest
+    container_name: pcrawler-prefect
+    restart: unless-stopped
+    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
+    ports:
+      - "4200:4200"
+    environment:
+      - PREFECT_API_URL=http://localhost:4200/api
+      - PREFECT_SERVER_API_HOST=0.0.0.0
+      - PREFECT_SERVER_API_PORT=4200
+    volumes:
+      - prefect_data:/root/.prefect
+    networks:
+      - pcrawler-network
+
+volumes:
+  redis_data:
+  prefect_data:
+
+networks:
+  pcrawler-network:
+    driver: bridge

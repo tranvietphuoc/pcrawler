@@ -15,6 +15,7 @@ services:
   airflow-webserver:
     image: apache/airflow:2.10.4-python3.12
     container_name: pcrawler-airflow-webserver
+    restart: unless-stopped
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
@@ -49,6 +50,7 @@ services:
   airflow-scheduler:
     image: apache/airflow:2.10.4-python3.12
     container_name: pcrawler-airflow-scheduler
+    restart: unless-stopped
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
@@ -79,6 +81,7 @@ services:
   airflow-worker:
     image: apache/airflow:2.10.4-python3.12
     container_name: pcrawler-airflow-worker
+    restart: unless-stopped
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor

@@ -402,6 +402,118 @@ async def save_data(
     )
 
 
+async def download_url(
+    url: str,
+    config: Dict[str, Any],
+    execution_id: str,
+    data_service: DataService = None,
+) -> str:
+    """
+    Stage 1 (ELT): Download raw HTML and save to disk.
+
+    Only fetches the page content and persists it as a file.
+    No parsing or extraction is performed.
+
+    Returns:
+        The storage path of the saved HTML file.
+    """
+    use_browser = config.get("use_browser", True)
+    timeout_sec = config.get("timeout", 60)
+
+    proxy = config.get("proxy")
+    if not proxy and config.get("use_proxy_rotation", False) and proxy_manager.enabled:
+        proxy = proxy_manager.get_proxy()
+
+    try:
+        if use_browser:
+            html = await fetch_page(
+                url,
+                wait_after=config.get("wait_after", 0),
+                proxy=proxy,
+                timeout=timeout_sec * 1000,
+            )
+        else:
+            html = await fetch_page_fast(url, proxy=proxy, timeout=timeout_sec)
+
+        if proxy and proxy.get("server"):
+            proxy_manager.mark_success(proxy["server"])
+    except Exception as e:
+        if proxy and proxy.get("server"):
+            proxy_manager.mark_failed(proxy["server"], str(e))
+        raise
+
+    if data_service is None:
+        db_url = os.getenv("DATABASE_URL", "sqlite:///./data/crawler_orchestrator.db")
+        data_service = DataService(db_url)
+
+    storage_path = data_service.save_raw_html(url, html, execution_id)
+    return storage_path
+
+
+async def parse_html_content(
+    html: str,
+    url: str,
+    config: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Stage 2 (ELT): Parse raw HTML content and extract structured data.
+
+    Runs the full extraction pipeline (selectors, enrichment, etc.)
+    on pre-downloaded HTML content. Does NOT fetch from the network.
+
+    Args:
+        html: Raw HTML string (loaded from disk).
+        url: Original URL (used for enrichment context).
+        config: Extraction configuration (same format as crawl_url).
+
+    Returns:
+        Extracted and enriched data dict.
+    """
+    # Sanitize selectors
+    parse_config = dict(config)
+    if "selectors" in parse_config and isinstance(parse_config["selectors"], dict):
+        _NON_SELECTOR_KEYS = {
+            "table_name", "url_pattern", "ids", "extraction_strategy",
+            "enrich_website", "enrich_google", "batch_size", "max_concurrent",
+            "wait_after", "extract_emails", "extract_phones", "use_llm",
+            "timeout", "use_browser", "use_proxy_rotation", "proxy",
+            "llm_prompt", "schema_def", "strategy", "use_cache",
+        }
+        raw_selectors = parse_config["selectors"]
+        clean_selectors = {
+            k: v for k, v in raw_selectors.items() if k not in _NON_SELECTOR_KEYS
+        }
+        if clean_selectors:
+            parse_config["selectors"] = clean_selectors
+
+    data = await parse_page(html, parse_config)
+
+    # Enrichment
+    timeout_sec = config.get("timeout", 60)
+    if config.get("enrich_website", False) and data.get("website"):
+        enriched = await enrich_from_website(
+            data["website"],
+            proxy=config.get("proxy"),
+            timeout=timeout_sec,
+        )
+        data.update(enriched)
+
+    if config.get("enrich_google", False) and not data.get("website"):
+        company_name = data.get("company_name")
+        if company_name:
+            enriched = await enrich_from_google_search(
+                company_name,
+                proxy=config.get("proxy"),
+                timeout=timeout_sec,
+            )
+            data.update(enriched)
+
+    data["source_url"] = url
+    data["crawled_at"] = datetime.utcnow().isoformat()
+
+    return data
+
+
 async def crawl_url(
     url: str,
     config: Dict[str, Any],

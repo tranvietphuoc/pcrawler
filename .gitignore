@@ -18,6 +18,5 @@ ui/
 app/api/routers/workflow.py
 logs
 .serena
-__pycache__
 *.old
 *.lock

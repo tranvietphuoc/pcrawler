@@ -6,6 +6,9 @@ from sqlalchemy import (
     String,
     Integer,
     Text,
+    Boolean,
+    Float,
+    ForeignKey,
     inspect,
     select,
     func,
@@ -31,11 +34,88 @@ def _enable_sqlite_wal(engine):
 
 
 class DataService:
+    RAW_HTML_DIR = "data/raw_html"
+
     def __init__(self, db_url: str):
         self.engine = create_engine(db_url)
         if "sqlite" in db_url:
             _enable_sqlite_wal(self.engine)
         self.metadata = MetaData()
+
+    def save_raw_html(self, url: str, html: str, execution_id: str) -> str:
+        """
+        Save raw HTML content to disk and register it in the raw_pages table.
+
+        Returns:
+            The storage_path of the saved file.
+        """
+        import os
+        import hashlib
+        from sqlalchemy import text
+
+        # Create directory structure: data/raw_html/{execution_id}/
+        exec_dir = os.path.join(self.RAW_HTML_DIR, execution_id)
+        os.makedirs(exec_dir, exist_ok=True)
+
+        # Generate filename from URL hash to avoid filesystem issues
+        url_hash = hashlib.sha256(url.encode()).hexdigest()[:16]
+        file_path = os.path.join(exec_dir, f"{url_hash}.html")
+
+        # Write HTML to disk
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(html)
+
+        # Register in raw_pages table
+        with self.engine.begin() as conn:
+            conn.execute(
+                text("""
+                INSERT INTO raw_pages (url, execution_id, storage_path, status, created_at)
+                VALUES (:url, :exec_id, :path, 'pending', CURRENT_TIMESTAMP)
+                """),
+                {"url": url, "exec_id": execution_id, "path": file_path},
+            )
+
+        logger.info(f"[RawStorage] Saved {url} -> {file_path}")
+        return file_path
+
+    def get_pending_raw_pages(self, execution_id: str, limit: int = 100) -> list:
+        """
+        Get pending raw pages for a given execution_id.
+
+        Returns:
+            List of dicts with keys: id, url, storage_path
+        """
+        from sqlalchemy import text
+
+        with self.engine.connect() as conn:
+            result = conn.execute(
+                text("""
+                SELECT id, url, storage_path
+                FROM raw_pages
+                WHERE execution_id = :exec_id AND status = 'pending'
+                ORDER BY id
+                LIMIT :limit
+                """),
+                {"exec_id": execution_id, "limit": limit},
+            )
+            return [{"id": row[0], "url": row[1], "storage_path": row[2]} for row in result]
+
+    def mark_raw_page_processed(self, page_id: int, error: str = None):
+        """Mark a raw page as processed or failed."""
+        from sqlalchemy import text
+
+        status = "failed" if error else "processed"
+        with self.engine.begin() as conn:
+            conn.execute(
+                text("""
+                UPDATE raw_pages
+                SET status = :status,
+                    error_message = :error,
+                    processed_at = CURRENT_TIMESTAMP
+                WHERE id = :page_id
+                """),
+                {"status": status, "error": error, "page_id": page_id},
+            )
 
     def list_tables(self) -> List[str]:
         inspector = inspect(self.engine)
@@ -49,7 +129,7 @@ class DataService:
         columns = inspector.get_columns(table_name)
         return [{"name": col["name"], "type": str(col["type"])} for col in columns]
 
-    def create_table(self, table_name: str, schema: List[Dict[str, str]]) -> bool:
+    def create_table(self, table_name: str, schema: List[Dict[str, Any]]) -> bool:
         """
         Create a new table dynamically.
         schema example: [{"name": "title", "type": "String"}, {"name": "price", "type": "Integer"}]
@@ -58,20 +138,49 @@ class DataService:
         if inspector.has_table(table_name):
             return False  # Table exists
 
-        columns = [Column("id", Integer, primary_key=True, autoincrement=True)]
+        columns = []
+
+        # Check if any field defines a primary key
+        has_primary_key = any(field.get("primary_key", False) for field in schema)
+
+        if not has_primary_key:
+            columns.append(Column("id", Integer, primary_key=True, autoincrement=True))
 
         for field in schema:
             col_name = field["name"]
+            if col_name == "id" and not has_primary_key:
+                continue
+
             col_type = field.get("type", "String")
+            is_pk = field.get("primary_key", False)
+            is_nullable = field.get("nullable", True)
+            fk_target = field.get("foreign_key", None)
 
             # Map simplified types to SQLAlchemy types
             sa_type = String
-            if col_type.lower() == "integer":
+            type_lower = col_type.lower()
+            if type_lower == "integer":
                 sa_type = Integer
-            elif col_type.lower() == "text":
+            elif type_lower == "text":
                 sa_type = Text
+            elif type_lower == "boolean":
+                sa_type = Boolean
+            elif type_lower == "float":
+                sa_type = Float
 
-            columns.append(Column(col_name, sa_type))
+            col_args = []
+            if fk_target:
+                col_args.append(ForeignKey(fk_target, ondelete="CASCADE"))
+
+            columns.append(
+                Column(
+                    col_name,
+                    sa_type,
+                    *col_args,
+                    primary_key=is_pk,
+                    nullable=is_nullable
+                )
+            )
 
         table = Table(table_name, self.metadata, *columns)
         self.metadata.create_all(self.engine)

@@ -1,21 +1,20 @@
--- Fresh Database Initialization for PCrawler
--- Run this on a clean SQLite database
+-- Database Initialization for PCrawler (Core Tables Only)
+-- Suitable for SQLite / PostgreSQL
 
 -- Drop existing tables if any
 DROP TABLE IF EXISTS crawl_queue;
 DROP TABLE IF EXISTS batch_progress;
 DROP TABLE IF EXISTS executions;
-DROP TABLE IF EXISTS zalo_oa_companies;
 
 -- ============================================
--- Table: executions (tracking Celery tasks)
+-- Table: executions (tracking crawler tasks)
 -- ============================================
 CREATE TABLE executions (
-    id TEXT PRIMARY KEY,
-    workflow_id TEXT,
-    task_id TEXT,
-    status TEXT DEFAULT 'pending',
-    logs TEXT,  -- JSON array
+    id VARCHAR(100) PRIMARY KEY,
+    workflow_id VARCHAR(100),
+    task_id VARCHAR(100),
+    status VARCHAR(50) DEFAULT 'pending',
+    logs TEXT,  -- JSON array of logs
     started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     completed_at TIMESTAMP,
     error TEXT
@@ -28,10 +27,10 @@ CREATE INDEX idx_executions_status ON executions(status);
 -- ============================================
 CREATE TABLE crawl_queue (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    zalo_oa_id TEXT NOT NULL UNIQUE,
+    zalo_oa_id VARCHAR(100) NOT NULL UNIQUE,
     batch_number INTEGER NOT NULL,
-    status TEXT DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
-    execution_id TEXT,
+    status VARCHAR(20) DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed')),
+    execution_id VARCHAR(100),
     error_message TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     started_at TIMESTAMP,
@@ -44,11 +43,11 @@ CREATE INDEX idx_crawl_queue_batch ON crawl_queue(batch_number);
 CREATE INDEX idx_crawl_queue_status_batch ON crawl_queue(status, batch_number);
 
 -- ============================================
--- Table: batch_progress (overall tracking)
+-- Table: batch_progress (overall progress tracking)
 -- ============================================
 CREATE TABLE batch_progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    table_name TEXT NOT NULL UNIQUE,
+    table_name VARCHAR(100) NOT NULL UNIQUE,
     total_ids INTEGER NOT NULL DEFAULT 0,
     total_batches INTEGER NOT NULL DEFAULT 0,
     completed_batches INTEGER NOT NULL DEFAULT 0,
@@ -60,34 +59,21 @@ CREATE TABLE batch_progress (
 );
 
 -- ============================================
--- Table: zalo_oa_companies (crawled data)
+-- Table: raw_pages (tracking downloaded HTML)
 -- ============================================
-CREATE TABLE zalo_oa_companies (
+DROP TABLE IF EXISTS raw_pages;
+
+CREATE TABLE raw_pages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    execution_id TEXT,
-    source_url TEXT UNIQUE,
-    company_name TEXT,
-    business_type TEXT,
-    phone TEXT,
-    website TEXT,
-    description TEXT,
-    zalo_link TEXT,
-    phone_website TEXT,
-    email TEXT,
-    facebook TEXT,
-    address TEXT,
-    crawled_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    url VARCHAR(500) NOT NULL,
+    execution_id VARCHAR(100) NOT NULL,
+    storage_path VARCHAR(500) NOT NULL,
+    status VARCHAR(50) DEFAULT 'pending',
+    error_message TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    processed_at TIMESTAMP
 );
 
-CREATE UNIQUE INDEX idx_zalo_oa_source_url ON zalo_oa_companies(source_url);
-CREATE INDEX idx_zalo_oa_execution ON zalo_oa_companies(execution_id);
-CREATE INDEX idx_zalo_oa_website ON zalo_oa_companies(website);
+CREATE INDEX idx_raw_pages_execution ON raw_pages(execution_id);
+CREATE INDEX idx_raw_pages_status ON raw_pages(status);
 
--- ============================================
--- Enable WAL mode for better concurrency
--- ============================================
-PRAGMA journal_mode=WAL;
-PRAGMA busy_timeout=30000;
-PRAGMA synchronous=NORMAL;

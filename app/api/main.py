@@ -1,19 +1,30 @@
+# app/api/main.py
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routers import data, n8n
+from app.api.routers import data, crawl
+from app.tasks.broker import broker
 
 app = FastAPI(
     title="PCrawler API",
-    description="N8N-powered Crawler Orchestration Platform",
+    description="Crawler Orchestration Platform",
     version="2.0.0",
 )
 
 
 @app.on_event("startup")
-def startup_event():
+async def startup_event():
     from app.database.models import init_db
 
     init_db()
+    # Startup Taskiq broker in API process (for client/result capabilities)
+    if not broker.is_worker_process:
+        await broker.startup()
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    if not broker.is_worker_process:
+        await broker.shutdown()
 
 
 # Configure CORS
@@ -39,7 +50,7 @@ except ImportError:
 
 # Include routers
 app.include_router(data.router, prefix="/data", tags=["data"])
-app.include_router(n8n.router, prefix="/n8n", tags=["n8n"])  # N8N Integration
+app.include_router(crawl.router, prefix="/crawl", tags=["crawl"])
 
 
 @app.get("/health")
@@ -54,14 +65,14 @@ async def root():
     return {
         "service": "PCrawler API",
         "version": "2.0.0",
-        "description": "N8N-powered Crawler Orchestration Platform",
+        "description": "Crawler Orchestration Platform",
         "docs": "/docs",
-        "n8n_endpoints": {
-            "crawl": "/n8n/crawl",
-            "batch_crawl": "/n8n/crawl/batch",
-            "status": "/n8n/status/{execution_id}",
-            "results": "/n8n/results/{execution_id}",
-            "health": "/n8n/health",
+        "endpoints": {
+            "crawl_yaml": "/crawl/yaml",
+            "crawl_dynamic": "/crawl/dynamic",
+            "crawl_status": "/crawl/status/{execution_id}",
+            "crawl_results": "/crawl/results/{execution_id}",
+            "health": "/health",
         },
-        "metrics": "/metrics",  # Prometheus metrics
+        "metrics": "/metrics",
     }

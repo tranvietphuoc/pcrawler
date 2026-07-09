@@ -249,11 +249,11 @@ FROM zalo_oa_companies;
 # Check if tables exist
 docker exec pcrawler-api sqlite3 data/crawler_orchestrator.db ".tables"
 
-# Should see:
-# batch_progress   crawl_queue      executions       zalo_oa_companies
+# Should see core tables:
+# batch_progress   crawl_queue      executions
 
 # If missing, re-run init:
-docker exec -i pcrawler-api sqlite3 data/crawler_orchestrator.db < db/migrations/init_fresh_db.sql
+docker exec -i pcrawler-api sqlite3 data/crawler_orchestrator.db < db/migrations/init.sql
 ```
 
 ### Issue: API endpoint not responding

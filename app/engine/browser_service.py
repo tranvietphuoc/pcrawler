@@ -209,7 +209,27 @@ class BrowserPool:
         self._service = BrowserService()
         self._pool: asyncio.Queue = asyncio.Queue(maxsize=max_size)
         self._created = 0
-        self._lock = asyncio.Lock()
+        self._lock = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        else:
+            try:
+                if (
+                    hasattr(self._lock, "_loop")
+                    and self._lock._loop is not None
+                    and self._lock._loop != loop
+                ):
+                    self._lock = asyncio.Lock()
+            except Exception:
+                self._lock = asyncio.Lock()
+        return self._lock
 
     async def acquire(
         self, proxy: Optional[Dict[str, str]] = None
