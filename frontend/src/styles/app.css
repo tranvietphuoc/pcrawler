@@ -794,3 +794,63 @@ select.input { padding-right: 24px; cursor: pointer; }
   .palette { width: 200px; }
   .palette-desc { display: none; }
 }
+
+/* ------------------------------------------------------------ LLM settings */
+.settings-tab-body { margin-top: var(--s4); }
+.text-success { color: var(--success); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.list-table.compact td { padding-top: var(--s1); padding-bottom: var(--s1); }
+.prices { display: flex; flex-direction: column; gap: var(--s2); align-items: flex-start; }
+.prices .list-table { width: 100%; }
+.prices .input { min-width: 0; width: 100%; }
+.runs-cost { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); gap: var(--s2); }
+
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--s3);
+}
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s3) var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.stat-card strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+
+.usage-chart {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--s3) var(--s4) var(--s2);
+}
+.usage-chart-label { font-size: 12px; margin-bottom: var(--s2); }
+.usage-bars { display: flex; align-items: flex-end; gap: 3px; height: 140px; }
+.usage-bar {
+  flex: 1 1 0;
+  min-width: 6px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  position: relative;
+}
+.usage-bar-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 3px 3px 0 0;
+  opacity: 0.85;
+}
+.usage-bar:hover .usage-bar-fill { opacity: 1; }
+.usage-bar-day {
+  font-size: 10px;
+  color: var(--muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 100%;
+}
+.list-table td.row-actions { white-space: nowrap; width: 1%; text-align: right; }

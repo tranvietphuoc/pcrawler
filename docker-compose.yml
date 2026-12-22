@@ -20,6 +20,7 @@ x-python-base: &python-base
     - LLM_BASE_URL=${LLM_BASE_URL:-}
     - LLM_API_KEY=${LLM_API_KEY:-}
     - LLM_MODEL=${LLM_MODEL:-}
+    - PCRAWLER_SECRET_KEY=${PCRAWLER_SECRET_KEY:-}
   # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
   env_file:
     - path: .env

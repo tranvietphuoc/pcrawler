@@ -6,8 +6,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.13.3",
+    "anthropic>=2.24.0",
     "beautifulsoup4>=4.14.3",
-    "crawl4ai>=0.8.0",
+    "cryptography>=44",
     "cssselect>=1.4.0",
     "fastapi[all]>=0.128.0",
     "httpx>=0.28.1",

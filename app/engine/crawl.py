@@ -270,7 +270,7 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
         html: HTML content to parse
         config: Extraction configuration
             {
-                "strategy": "auto",  # auto, lxml, crawl4ai, regex
+                "strategy": "auto",  # auto, lxml, llm, regex
                 "selectors": {
                     "field_name": "css_selector",
                     "field_name": {
@@ -345,13 +345,13 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
 
         extraction_config["lxml_rules"] = lxml_rules
 
-    # Add Crawl4AI/LLM extraction if enabled
+    # Add LLM extraction if enabled
     if config.get("use_llm"):
         # Build schema for LLM extraction
         schema_def = config.get("schema_def", [])
         if schema_def:
             fields = [{"name": field["name"]} for field in schema_def]
-            extraction_config["crawl4ai_schema"] = {"fields": fields}
+            extraction_config["llm_schema"] = {"fields": fields}
 
     # Add regex patterns
     if config.get("extract_emails"):

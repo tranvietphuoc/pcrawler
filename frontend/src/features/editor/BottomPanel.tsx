@@ -7,7 +7,8 @@ import { Button } from '../../components/ui/Button'
 import { EmptyState, SkeletonRows } from '../../components/ui/Feedback'
 import { Tabs } from '../../components/ui/Tabs'
 import { useToast } from '../../components/ui/feedback-context'
-import type { ExecutionLog, ExecutionStatus, ExecutionSummary, ExportFormat, PreviewResult } from '../../types/flow'
+import type { ExecutionLog, ExecutionStatus, ExecutionSummary, ExportFormat, LlmUsageEntry, PreviewResult, UsageTotals } from '../../types/flow'
+import { fmtTokens, fmtUsd } from '../llm/format'
 import { useNavigate } from 'react-router-dom'
 
 export type BottomTab = 'preview' | 'logs' | 'errors' | 'runs'
@@ -105,6 +106,7 @@ function PreviewTab({ preview, loading }: { preview: PreviewResult | null; loadi
     <div className="stack-sm fill">
       <div className="toolbar-row">
         <span className="muted">{preview.records.length} bản ghi</span>
+        {preview.llm_usage && preview.llm_usage.length > 0 && <LlmUsageChip usage={preview.llm_usage} />}
         <div className="grow" />
         <ColumnToggle columns={columns} hidden={hidden} onChange={setHidden} />
         <Button size="sm" icon={Braces} variant={json ? 'primary' : 'secondary'} onClick={() => setJson(!json)}>
@@ -127,6 +129,21 @@ function PreviewTab({ preview, loading }: { preview: PreviewResult | null; loadi
         <DataTable rows={preview.records} columns={columns} hidden={hidden} />
       )}
     </div>
+  )
+}
+
+function LlmUsageChip({ usage }: { usage: LlmUsageEntry[] }) {
+  const tokens = usage.reduce((sum, u) => sum + u.input_tokens + u.output_tokens, 0)
+  const calls = usage.reduce((sum, u) => sum + u.calls, 0)
+  const priced = usage.every((u) => u.cost_usd !== null)
+  const cost = usage.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0)
+  const detail = usage
+    .map((u) => `${u.model}: ${u.calls} lượt, ${fmtTokens(u.input_tokens)} vào / ${fmtTokens(u.output_tokens)} ra, ${fmtUsd(u.cost_usd)}`)
+    .join('\n')
+  return (
+    <Badge tone="accent" title={detail}>
+      LLM: {calls} lượt · {fmtTokens(tokens)} token · {priced ? fmtUsd(cost) : `${fmtUsd(cost)}+ (có model chưa có giá)`}
+    </Badge>
   )
 }
 
@@ -198,6 +215,7 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
   }
 
   if (runs === null) return <SkeletonRows rows={3} />
+  const costHeader = <FlowCostSummary flowId={flowId} refreshKey={refreshKey} />
   if (runs.length === 0)
     return (
       <EmptyState icon={RefreshCw} title="Chưa có lần chạy">
@@ -208,6 +226,7 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
   return (
     <div className="runs">
       <div className="runs-list">
+        {costHeader}
         <table className="list-table">
           <thead>
             <tr>
@@ -215,6 +234,8 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
               <th>Trạng thái</th>
               <th>Bắt đầu</th>
               <th>Thời gian</th>
+              <th className="num">LLM token</th>
+              <th className="num">Chi phí</th>
               <th>Xuất dữ liệu</th>
             </tr>
           </thead>
@@ -227,6 +248,8 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
                 </td>
                 <td>{r.started_at ? new Date(r.started_at).toLocaleString() : ''}</td>
                 <td>{duration(r)}</td>
+                <td className="num">{r.llm_tokens ? fmtTokens(r.llm_tokens) : '—'}</td>
+                <td className="num">{r.llm_tokens ? fmtUsd(r.llm_cost_usd) : '—'}</td>
                 <td onClick={(e) => e.stopPropagation()}>
                   {tables.map((t) => (
                     <span key={t} className="run-actions">
@@ -251,6 +274,28 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
           <pre className="logs fill">{(detail.logs ?? []).slice(-200).map(logText).join('\n')}</pre>
         </div>
       )}
+    </div>
+  )
+}
+
+function FlowCostSummary({ flowId, refreshKey }: { flowId: number; refreshKey: number }) {
+  const [totals, setTotals] = useState<UsageTotals | null>(null)
+  useEffect(() => {
+    let alive = true
+    void attempt(api.llmUsage({ days: 30, flowId })).then((res) => alive && res.ok && setTotals(res.value.totals))
+    return () => {
+      alive = false
+    }
+  }, [flowId, refreshKey])
+  if (!totals || totals.calls === 0) return null
+  return (
+    <div className="toolbar-row runs-cost">
+      <span className="muted">LLM 30 ngày:</span>
+      <strong>{fmtUsd(totals.cost_usd)}</strong>
+      <span className="muted">
+        · {totals.calls} lượt · {fmtTokens(totals.input_tokens + totals.output_tokens)} token
+        {totals.unpriced_rows > 0 && ' · có model chưa có giá'}
+      </span>
     </div>
   )
 }

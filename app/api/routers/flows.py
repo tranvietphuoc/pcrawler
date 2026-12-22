@@ -93,13 +93,13 @@ def validate_flow(body: ValidateRequest):
 
 @router.get("/meta")
 def flows_meta():
-    from app.flow.llm import llm_enabled
+    from app.llm.service import llm_available
     from app.flow.secrets import available_secret_names
     from app.tasks.scheduler import SCHEDULE_TIMEZONE
 
     return {
         "schedule_timezone": SCHEDULE_TIMEZONE,
-        "llm_enabled": llm_enabled(),
+        "llm_enabled": llm_available(),
         "secrets": available_secret_names(),  # names only, never values
     }
 
@@ -183,8 +183,22 @@ def list_flow_executions(flow_id: int):
             .limit(EXECUTION_HISTORY_LIMIT)
             .all()
         )
+        from sqlalchemy import func
+
+        from app.database.models import LlmUsage
+
+        ids = [e.id for e in rows]
+        costs = {
+            r[0]: {"llm_tokens": int(r[1] or 0), "llm_cost_usd": r[2]}
+            for r in db.query(
+                LlmUsage.execution_id,
+                func.sum(LlmUsage.input_tokens + LlmUsage.output_tokens),
+                func.sum(LlmUsage.cost_usd),
+            ).filter(LlmUsage.execution_id.in_(ids)).group_by(LlmUsage.execution_id)
+        } if ids else {}
         return [
             {
+                **costs.get(e.id, {"llm_tokens": 0, "llm_cost_usd": None}),
                 "id": e.id,
                 "status": e.status,
                 "started_at": e.started_at.isoformat() if e.started_at else None,
@@ -216,11 +230,17 @@ async def preview_flow(body: PreviewRequest):
         result = await asyncio.wait_for(engine.run(), timeout=PREVIEW_TIMEOUT_S)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail=f"Preview exceeded {PREVIEW_TIMEOUT_S}s")
+    if result.llm_usage:
+        from app.llm.service import save_usage
+
+        # Preview calls cost real money too: record them
+        await asyncio.to_thread(save_usage, "preview", result.llm_usage)
     return {
         "records": result.records,
         "node_stats": result.node_stats,
         "logs": logs,
         "errors": result.errors,
+        "llm_usage": result.llm_usage,
     }
 
 

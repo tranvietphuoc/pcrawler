@@ -1,15 +1,71 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { KeyRound, Moon, Save, Sun } from 'lucide-react'
 import { API_KEY_STORAGE, api, attempt } from '../../api/client'
 import { Button } from '../../components/ui/Button'
 import { Section } from '../../components/ui/Section'
+import { Tabs } from '../../components/ui/Tabs'
+import { SkeletonRows } from '../../components/ui/Feedback'
 import { Grid, NumberInput, Segmented, TextInput } from '../../components/ui/form'
 import { useToast } from '../../components/ui/feedback-context'
 import { DEFAULT_PREVIEW_LIMITS } from '../../lib/defaults'
 import { loadPreviewLimits, savePreviewLimits, useTheme, type Theme } from '../../lib/prefs'
 import type { PreviewLimits } from '../../types/flow'
 
+const ConnectionsSection = lazy(() => import('../llm/ConnectionsSection').then((m) => ({ default: m.ConnectionsSection })))
+const UsageView = lazy(() => import('../llm/UsageView').then((m) => ({ default: m.UsageView })))
+
+type SettingsTab = 'general' | 'llm' | 'usage'
+const TABS = [
+  { key: 'general', label: 'Chung' },
+  { key: 'llm', label: 'Kết nối LLM' },
+  { key: 'usage', label: 'Chi phí LLM' },
+] as const satisfies ReadonlyArray<{ key: SettingsTab; label: string }>
+
+function isTab(value: string | null): value is SettingsTab {
+  return TABS.some((t) => t.key === value)
+}
+
 export function SettingsPage() {
+  const [params, setParams] = useSearchParams()
+  const raw = params.get('tab')
+  const tab: SettingsTab = isTab(raw) ? raw : 'general'
+
+  return (
+    <div className={`page ${tab === 'general' ? 'narrow' : ''}`}>
+      <div className="page-head">
+        <div>
+          <h1>Cài đặt</h1>
+          <p className="muted">
+            {tab === 'general'
+              ? 'Lưu trên trình duyệt này'
+              : tab === 'llm'
+                ? 'Kết nối provider LLM — lưu trên server'
+                : 'Token và chi phí LLM theo model, theo ngày'}
+          </p>
+        </div>
+      </div>
+      <Tabs<SettingsTab> items={TABS} value={tab} onChange={(t) => setParams(t === 'general' ? {} : { tab: t })} />
+      <div className="settings-tab-body">
+        {tab === 'general' && <GeneralSettings />}
+        <Suspense fallback={<SkeletonRows rows={3} />}>
+          {tab === 'llm' && (
+            <div className="settings-card">
+              <ConnectionsSection />
+            </div>
+          )}
+          {tab === 'usage' && (
+            <div className="settings-card">
+              <UsageView />
+            </div>
+          )}
+        </Suspense>
+      </div>
+    </div>
+  )
+}
+
+function GeneralSettings() {
   const toast = useToast()
   const [theme, setTheme] = useTheme()
   const [apiKey, setApiKey] = useState(localStorage.getItem(API_KEY_STORAGE) ?? '')
@@ -24,13 +80,7 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="page narrow">
-      <div className="page-head">
-        <div>
-          <h1>Cài đặt</h1>
-          <p className="muted">Lưu trên trình duyệt này</p>
-        </div>
-      </div>
+    <div className="stack">
       <div className="settings-card">
         <Section title="Kết nối API">
           <TextInput

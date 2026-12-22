@@ -45,7 +45,7 @@ class DynamicCrawlRequest(BaseModel):
     llm_prompt: Optional[str] = None  # Custom LLM prompt for extraction
 
     # Extraction strategy
-    extraction_strategy: str = "lxml"  # lxml, crawl4ai, regex, smart
+    extraction_strategy: str = "lxml"  # lxml, llm ("crawl4ai" = legacy alias), regex, smart
 
     # Enrich options
     enrich_website: bool = False  # Enrich from website (if found in OA)

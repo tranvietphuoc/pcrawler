@@ -8,6 +8,7 @@ from sqlalchemy import (
     JSON,
     UniqueConstraint,
     Boolean,
+    Float,
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -93,6 +94,47 @@ class CrawlerFlow(Base):
     schedule_enabled = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class LlmConnection(Base):
+    """A provider account the user configured in the UI. API key is encrypted."""
+
+    __tablename__ = "llm_connections"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False)
+    provider = Column(String(30), nullable=False)
+    base_url = Column(String(500), nullable=True)
+    api_key_encrypted = Column(Text, nullable=True)
+    api_key_hint = Column(String(20), nullable=True)  # masked, for display
+    default_model = Column(String(200), nullable=True)
+    # {"model-id": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cache_read_per_mtok": 0.3}}
+    prices = Column(JSON, nullable=False, default=dict)
+    is_default = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class LlmUsage(Base):
+    """Token usage per (run, connection, model), with cost at the price set at that time."""
+
+    __tablename__ = "llm_usage"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    kind = Column(String(20), nullable=False)  # run | preview | legacy
+    flow_id = Column(Integer, nullable=True, index=True)
+    execution_id = Column(String(100), nullable=True, index=True)
+    connection_id = Column(Integer, nullable=True)
+    provider = Column(String(30), nullable=False)
+    model = Column(String(200), nullable=False)
+    calls = Column(Integer, nullable=False, default=0)
+    errors = Column(Integer, nullable=False, default=0)
+    input_tokens = Column(Integer, nullable=False, default=0)
+    output_tokens = Column(Integer, nullable=False, default=0)
+    cache_read_tokens = Column(Integer, nullable=False, default=0)
+    cache_write_tokens = Column(Integer, nullable=False, default=0)
+    cost_usd = Column(Float, nullable=True)  # None when no price is configured
 
 
 # Database Setup

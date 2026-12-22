@@ -9,12 +9,18 @@ import type {
   FlowSummary,
   FlowTemplate,
   FlowUpsert,
+  LlmConnection,
+  LlmConnectionBody,
+  LlmModelsResult,
+  LlmProvider,
+  LlmTestBody,
   NotifyTestResult,
   PreviewLimits,
   PreviewResult,
   RenderResult,
   TableColumn,
   TableRows,
+  UsageReport,
   ValidationIssue,
 } from '../types/flow'
 
@@ -139,6 +145,20 @@ export const api = {
     ),
   exportTable: (name: string, format: ExportFormat, executionId?: string | null) =>
     download(`${table(name)}/export${query({ format, execution_id: executionId })}`, `${name}.${format}`),
+
+  llmProviders: () => request<LlmProvider[]>('GET', '/llm/providers'),
+  llmConnections: () => request<LlmConnection[]>('GET', '/llm/connections'),
+  createLlmConnection: (body: LlmConnectionBody) => request<LlmConnection>('POST', '/llm/connections', body),
+  updateLlmConnection: (id: number, body: LlmConnectionBody) =>
+    request<LlmConnection>('PUT', `/llm/connections/${id}`, body),
+  deleteLlmConnection: (id: number) => request<{ ok: boolean }>('DELETE', `/llm/connections/${id}`),
+  testLlm: (body: LlmTestBody) => request<LlmModelsResult>('POST', '/llm/test', body),
+  llmModels: (id: number) => request<LlmModelsResult>('GET', `/llm/connections/${id}/models`),
+  llmUsage: (opts: { days: number; flowId?: number | null; executionId?: string | null }) =>
+    request<UsageReport>(
+      'GET',
+      `/llm/usage${query({ days: opts.days, flow_id: opts.flowId, execution_id: opts.executionId })}`,
+    ),
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string; issues: ValidationIssue[] }

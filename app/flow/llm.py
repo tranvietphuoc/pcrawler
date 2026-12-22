@@ -1,46 +1,9 @@
-"""LLM extraction via any OpenAI-compatible endpoint (OpenAI, LM Studio, vLLM, Ollama...)."""
+"""Prompt building and output normalization for llm_extract nodes (provider-agnostic)."""
 
-import asyncio
 import json
-import os
-from typing import Dict, List, Optional, Protocol
+from typing import Dict, List, Optional
 
 from app.flow.schema import LlmExtractConfig
-
-LLM_BASE_URL = os.getenv("LLM_BASE_URL")  # unset = api.openai.com
-LLM_API_KEY = os.getenv("LLM_API_KEY", "not-needed")
-LLM_MODEL = os.getenv("LLM_MODEL")
-LLM_MAX_CONCURRENCY = int(os.getenv("LLM_MAX_CONCURRENCY", "2"))
-LLM_TIMEOUT_S = float(os.getenv("LLM_TIMEOUT_S", "120"))
-
-
-def llm_enabled() -> bool:
-    return bool(LLM_MODEL)
-
-
-class LlmClient(Protocol):
-    async def complete_json(self, system: str, user: str) -> dict: ...
-
-
-class OpenAICompatibleLlm:
-    def __init__(self):
-        from openai import AsyncOpenAI
-
-        if not LLM_MODEL:
-            raise RuntimeError("LLM is not configured: set LLM_MODEL (and LLM_BASE_URL for local servers)")
-        self._client = AsyncOpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY, timeout=LLM_TIMEOUT_S)
-        self._semaphore = asyncio.Semaphore(LLM_MAX_CONCURRENCY)
-
-    async def complete_json(self, system: str, user: str) -> dict:
-        async with self._semaphore:
-            response = await self._client.chat.completions.create(
-                model=LLM_MODEL,
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                response_format={"type": "json_object"},
-                temperature=0,
-            )
-        content = response.choices[0].message.content or "{}"
-        return json.loads(content)
 
 
 def build_prompt(config: LlmExtractConfig, page_text: str, url: str) -> tuple:

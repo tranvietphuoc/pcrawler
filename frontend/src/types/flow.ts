@@ -128,11 +128,23 @@ export interface LlmField {
   description: string
 }
 
+export type LlmEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export const LLM_EFFORTS: readonly LlmEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
 export interface LlmExtractConfig {
   instructions: string
   fields: LlmField[]
   multiple: boolean
   max_chars: number
+  /** null = default connection */
+  connection_id: number | null
+  /** null = the connection's default model */
+  model: string | null
+  max_output_tokens: number
+  /** Ignored by Claude (Anthropic) */
+  temperature: number | null
+  /** Claude only */
+  effort: LlmEffort | null
 }
 
 export interface FollowConfig {
@@ -410,6 +422,7 @@ export interface PreviewResult {
   node_stats: Record<string, NodeStat>
   logs: string[]
   errors: PreviewError[]
+  llm_usage?: LlmUsageEntry[]
 }
 
 export interface RenderResult {
@@ -423,6 +436,8 @@ export interface ExecutionSummary {
   started_at: string | null
   completed_at: string | null
   error: string | null
+  llm_tokens?: number
+  llm_cost_usd?: number | null
 }
 
 export interface ExecutionLogEntry {
@@ -456,3 +471,97 @@ export interface ValidationIssue {
 }
 
 export type ExportFormat = 'csv' | 'xlsx'
+
+// ------------------------------------------------------------------- LLM
+
+export type LlmAdapter = 'openai_compatible' | 'anthropic'
+
+export interface LlmProvider {
+  key: string
+  label: string
+  adapter: LlmAdapter
+  default_base_url: string | null
+  needs_api_key: boolean
+  json_mode: boolean
+}
+
+export interface ModelPrice {
+  input_per_mtok: number
+  output_per_mtok: number
+  cache_read_per_mtok?: number | null
+  cache_write_per_mtok?: number | null
+}
+
+export interface LlmConnection {
+  id: number
+  name: string
+  provider: string
+  base_url: string | null
+  has_api_key: boolean
+  api_key_hint: string | null
+  default_model: string | null
+  prices: Record<string, ModelPrice>
+  is_default: boolean
+  updated_at: string | null
+}
+
+export interface LlmConnectionBody {
+  name: string
+  provider: string
+  base_url: string | null
+  /** null = keep stored key, "" = remove, value = replace */
+  api_key: string | null
+  default_model: string | null
+  prices: Record<string, ModelPrice>
+  is_default: boolean
+}
+
+export interface LlmTestBody {
+  provider: string
+  base_url: string | null
+  api_key: string | null
+  connection_id: number | null
+}
+
+export interface LlmModelsResult {
+  ok: boolean
+  models: string[]
+  error: string | null
+}
+
+export interface LlmUsageEntry {
+  connection_id: number | null
+  provider: string
+  model: string
+  calls: number
+  errors: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  cost_usd: number | null
+}
+
+export interface UsageTotals {
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number
+  unpriced_rows: number
+}
+
+export interface UsageByModel extends UsageTotals {
+  provider: string
+  model: string
+}
+
+export interface UsageByDay extends UsageTotals {
+  day: string
+}
+
+export interface UsageReport {
+  days: number
+  totals: UsageTotals
+  by_model: UsageByModel[]
+  by_day: UsageByDay[]
+}

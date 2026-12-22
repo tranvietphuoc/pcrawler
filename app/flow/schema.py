@@ -184,6 +184,11 @@ class LlmExtractConfig(BaseModel):
     fields: List[LlmField] = Field(min_length=1)
     multiple: bool = False  # True: page contains a list of records
     max_chars: int = Field(20000, ge=500, le=200000)  # page text sent to the model
+    connection_id: Optional[int] = None  # None = default connection
+    model: Optional[str] = None  # None = connection's default model
+    max_output_tokens: int = Field(16000, ge=256, le=128000)
+    temperature: Optional[float] = Field(None, ge=0, le=2)  # not sent to Claude
+    effort: Optional[Literal["low", "medium", "high", "xhigh", "max"]] = None  # Claude only
 
 
 class FollowConfig(BaseModel):

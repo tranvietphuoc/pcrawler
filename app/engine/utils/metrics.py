@@ -78,7 +78,7 @@ FETCH_DURATION_SECONDS = Histogram(
 PARSE_DURATION_SECONDS = Histogram(
     'pcrawler_parse_duration_seconds',
     'Time spent parsing pages',
-    ['strategy'],  # lxml, crawl4ai, regex, auto
+    ['strategy'],  # lxml, llm, regex, auto
     buckets=[0.01, 0.05, 0.1, 0.5, 1.0, 2.0, 5.0]
 )
 
@@ -92,7 +92,7 @@ FIELDS_EXTRACTED_TOTAL = Counter(
 EXTRACTION_ERRORS_TOTAL = Counter(
     'pcrawler_extraction_errors_total',
     'Total number of extraction errors',
-    ['extractor']  # lxml, crawl4ai, regex
+    ['extractor']  # lxml, llm, regex
 )
 
 # System Metrics

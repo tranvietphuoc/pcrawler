@@ -523,6 +523,13 @@ async def run_flow_task(
             table_reader=make_table_reader(data_service),
             run_id=exec_id,
         ).run()
+        if result.llm_usage:
+            from app.llm.service import save_usage
+
+            await asyncio.to_thread(save_usage, "run", result.llm_usage, flow_id, exec_id)
+            cost = sum(u["cost_usd"] or 0 for u in result.llm_usage)
+            tokens = sum(u["input_tokens"] + u["output_tokens"] for u in result.llm_usage)
+            log(f"[llm] {tokens} tokens, ${cost:.4f}")
         status = "completed_with_errors" if result.errors else "completed"
         log(f"Flow complete: {result.saved} records saved, {len(result.errors)} errors")
         await notify(status, result.saved, len(result.errors))

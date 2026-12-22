@@ -3,7 +3,7 @@ import os
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routers import data, crawl, flows
+from app.api.routers import data, crawl, flows, llm
 from app.api.security import require_api_key
 from app.tasks.broker import broker
 
@@ -59,6 +59,7 @@ protected = [Depends(require_api_key)]
 app.include_router(data.router, prefix="/data", tags=["data"], dependencies=protected)
 app.include_router(crawl.router, prefix="/crawl", tags=["crawl"], dependencies=protected)
 app.include_router(flows.router, prefix="/flows", tags=["flows"], dependencies=protected)
+app.include_router(llm.router, prefix="/llm", tags=["llm"], dependencies=protected)
 
 
 @app.get("/health")

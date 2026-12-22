@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { Settings2 } from 'lucide-react'
 import { Callout } from '../../../components/ui/Feedback'
 import { Section } from '../../../components/ui/Section'
 import {
@@ -16,7 +18,9 @@ import {
   type PickFn,
 } from '../../../components/ui/form'
 import { defaultField } from '../../../lib/defaults'
-import type { ExtractConfig, FieldKind, FieldRule, LlmExtractConfig } from '../../../types/flow'
+import { LLM_EFFORTS, type ExtractConfig, type FieldKind, type FieldRule, type LlmExtractConfig } from '../../../types/flow'
+import { ModelCombobox } from '../../llm/ModelCombobox'
+import { providerLabel, useConnectionModels, useLlmConnections, useLlmProviders } from '../../llm/useLlm'
 import { AddButton, ItemCard, TransformsEditor, type FormProps } from './common'
 
 const FIELD_KINDS: readonly FieldKind[] = ['css', 'xpath', 'json', 'regex', 'emails', 'phones']
@@ -129,11 +133,99 @@ export function ExtractForm({ config, onChange, ctx }: FormProps<ExtractConfig>)
   )
 }
 
+const DEFAULT_CONNECTION = 'default'
+const EFFORT_OPTIONS = ['', ...LLM_EFFORTS] as const
+type EffortOption = (typeof EFFORT_OPTIONS)[number]
+
+function LlmModelSection({ config, onChange }: { config: LlmExtractConfig; onChange: (c: LlmExtractConfig) => void }) {
+  const providers = useLlmProviders()
+  const { connections } = useLlmConnections()
+  // Flows saved before these fields existed lack them
+  const connectionId = config.connection_id ?? null
+  const chosen =
+    connections?.find((c) => c.id === connectionId) ?? connections?.find((c) => c.is_default) ?? connections?.[0] ?? null
+  const { result, loading, reload } = useConnectionModels(chosen?.id ?? null)
+  const isClaude = chosen?.provider === 'anthropic'
+  const options = [DEFAULT_CONNECTION, ...(connections ?? []).map((c) => String(c.id))]
+  const missing = connectionId !== null && connections !== null && !connections.some((c) => c.id === connectionId)
+
+  return (
+    <Section title="Model">
+      <Select<string>
+        label="Kết nối"
+        value={connectionId === null ? DEFAULT_CONNECTION : String(connectionId)}
+        options={missing ? [...options, String(connectionId)] : options}
+        format={(v) => {
+          if (v === DEFAULT_CONNECTION) {
+            const d = connections?.find((c) => c.is_default) ?? connections?.[0]
+            return d ? `Mặc định (${d.name})` : 'Mặc định'
+          }
+          const c = connections?.find((x) => String(x.id) === v)
+          return c ? `${c.name} · ${providerLabel(providers, c.provider)}` : `#${v} (đã xoá)`
+        }}
+        onChange={(v) => onChange({ ...config, connection_id: v === DEFAULT_CONNECTION ? null : Number(v), model: null })}
+      />
+      {missing && <Callout tone="danger">Kết nối đã chọn không còn tồn tại — chọn kết nối khác.</Callout>}
+      <ModelCombobox
+        label="Model"
+        value={config.model ?? null}
+        models={result?.models ?? []}
+        loading={loading}
+        onReload={chosen ? reload : undefined}
+        placeholder={chosen?.default_model ? `Mặc định: ${chosen.default_model}` : 'Tên model'}
+        hint={result && !result.ok ? `Không tải được danh sách model: ${result.error ?? ''}` : undefined}
+        onChange={(model) => onChange({ ...config, model })}
+      />
+      <Grid>
+        <NumberInput
+          label="Max output tokens"
+          value={config.max_output_tokens ?? 16000}
+          min={256}
+          max={128000}
+          onChange={(v) => onChange({ ...config, max_output_tokens: v ?? 16000 })}
+        />
+        {isClaude ? (
+          <Select<EffortOption>
+            label="Effort (Claude)"
+            value={config.effort ?? ''}
+            options={EFFORT_OPTIONS}
+            format={(e) => (e === '' ? 'Mặc định của model' : e)}
+            hint="Thấp hơn = nhanh và rẻ hơn; trích xuất đơn giản thường đủ với low"
+            onChange={(e) => onChange({ ...config, effort: e === '' ? null : e })}
+          />
+        ) : (
+          <NumberInput
+            label="Temperature"
+            value={config.temperature ?? null}
+            nullable
+            min={0}
+            max={2}
+            placeholder="mặc định"
+            hint="Để trống = mặc định của model; 0 = ổn định nhất"
+            onChange={(temperature) => onChange({ ...config, temperature })}
+          />
+        )}
+      </Grid>
+      {isClaude && <p className="field-hint block">Claude không nhận temperature — dùng Effort để điều chỉnh.</p>}
+    </Section>
+  )
+}
+
 export function LlmExtractForm({ config, onChange, ctx }: FormProps<LlmExtractConfig>) {
   const fields = config.fields
   return (
     <>
-      {ctx.llmEnabled === false && <Callout tone="warning">Chưa cấu hình LLM_BASE_URL/LLM_MODEL trên server.</Callout>}
+      {ctx.llmEnabled === false && (
+        <Callout tone="warning">
+          <div className="row-gap">
+            <span>Chưa có kết nối LLM.</span>
+            <Link className="btn btn-secondary btn-sm" to="/settings?tab=llm">
+              <Settings2 size={14} /> Thêm kết nối
+            </Link>
+          </div>
+        </Callout>
+      )}
+      {ctx.llmEnabled !== false && <LlmModelSection config={config} onChange={onChange} />}
       <Section title="Yêu cầu">
         <TextArea
           label="Hướng dẫn cho LLM"

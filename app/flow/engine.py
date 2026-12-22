@@ -5,6 +5,7 @@ Flow interpreter: runs a FlowDefinition as a concurrent work queue of
 
 import asyncio
 import logging
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ TableReader = Callable[[str, str, Optional[int]], Awaitable[List[str]]]
 LogFn = Callable[[str], None]
 
 SINK_BATCH_SIZE = 50
+LLM_MAX_CONCURRENCY = int(os.getenv("LLM_MAX_CONCURRENCY", "2"))
 RETRY_BASE_DELAY_S = 1.0
 
 
@@ -69,6 +71,7 @@ class FlowRunResult:
     errors: List[Dict[str, Optional[str]]]
     saved: int
     records: List[Record]  # only filled when collect_records=True
+    llm_usage: List[Dict[str, object]] = field(default_factory=list)
 
 
 class FlowEngine:
@@ -113,6 +116,11 @@ class FlowEngine:
         self._stopped = False
         self._queue: "asyncio.Queue[Tuple[str, Item]]" = asyncio.Queue()
         self._collect_node = self._pick_collect_node()
+        from app.llm.service import UsageTracker
+
+        self.llm_usage = UsageTracker()
+        self._llm_clients: Dict[tuple, tuple] = {}
+        self._llm_semaphore = asyncio.Semaphore(LLM_MAX_CONCURRENCY)
 
     def _pick_collect_node(self) -> Optional[str]:
         """Preview shows records arriving at the first output (sink, or a leaf record node)."""
@@ -155,6 +163,7 @@ class FlowEngine:
             errors=self.errors,
             saved=self.saved,
             records=self.records,
+            llm_usage=self.llm_usage.summary(),
         )
 
     # ----------------------------------------------------------- workers
@@ -355,19 +364,42 @@ class FlowEngine:
 
     async def _on_llm_extract(self, node, item: Item) -> List[Item]:
         from app.flow.extract import page_text
-        from app.flow.llm import OpenAICompatibleLlm, build_prompt, normalize_llm_output
+        from app.flow.llm import build_prompt, normalize_llm_output
+        from app.llm.base import GenerationOptions, OutputSpec
 
         if item.html is None:
             return []
-        if self._llm is None:
-            self._llm = OpenAICompatibleLlm()
-        system, user = build_prompt(node.config, page_text(item.html), item.url or "")
-        data = await self._llm.complete_json(system, user)
-        rows = normalize_llm_output(node.config, data)
+        cfg = node.config
+        client, resolved = await self._llm_for(cfg)
+        system, user = build_prompt(cfg, page_text(item.html), item.url or "")
+        spec = OutputSpec(fields=[f.name for f in cfg.fields], multiple=cfg.multiple)
+        options = GenerationOptions(
+            max_output_tokens=cfg.max_output_tokens, temperature=cfg.temperature, effort=cfg.effort
+        )
+        try:
+            async with self._llm_semaphore:
+                result = await client.complete_json(system, user, spec, options)
+        except Exception:
+            self.llm_usage.record_error(resolved)
+            raise
+        self.llm_usage.record(resolved, result.model, result.usage)
+        rows = normalize_llm_output(cfg, result.data)
         return [
             Item(url=item.url, record={**item.record, **row, "source_url": item.url})
             for row in rows
         ]
+
+    async def _llm_for(self, cfg):
+        """One client per (connection, model) per run; tests inject `llm`."""
+        from app.llm.service import ResolvedConnection, build_client, resolve_connection
+
+        if self._llm is not None:
+            return self._llm, ResolvedConnection(None, "test", None, None, cfg.model or "test")
+        key = (cfg.connection_id, cfg.model)
+        if key not in self._llm_clients:
+            resolved = await asyncio.to_thread(resolve_connection, cfg.connection_id, cfg.model)
+            self._llm_clients[key] = (build_client(resolved), resolved)
+        return self._llm_clients[key]
 
     # ----------------------------------------------------- record handlers
 

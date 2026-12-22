@@ -131,13 +131,18 @@ def test_engine_calls_prepare_session_before_fetching():
 
 
 class FakeLlm:
-    def __init__(self, reply):
+    provider = "test"
+
+    def __init__(self, reply, usage=(100, 20)):
         self.reply = reply
+        self.usage = usage
         self.prompts = []
 
-    async def complete_json(self, system, user):
+    async def complete_json(self, system, user, spec, options):
+        from app.llm.base import LlmResult, TokenUsage
+
         self.prompts.append(user)
-        return self.reply
+        return LlmResult(self.reply, TokenUsage(*self.usage), "fake-model")
 
 
 def _llm_flow(multiple: bool):
@@ -177,7 +182,9 @@ def test_llm_extract_multiple_and_normalization():
 
 def test_llm_error_isolated_per_page():
     class BrokenLlm:
-        async def complete_json(self, system, user):
+        provider = "test"
+
+        async def complete_json(self, system, user, spec, options):
             raise TimeoutError("model timeout")
 
     result = asyncio.run(FlowEngine(
