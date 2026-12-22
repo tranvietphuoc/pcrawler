@@ -19,4 +19,5 @@ app/api/routers/workflow.py
 logs
 .serena
 *.old
-*.lock.env
+*.lock
+.env
