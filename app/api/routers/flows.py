@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import List
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app.database.models import CrawlerFlow, Execution, SessionLocal
 from app.flow.engine import FlowEngine
@@ -91,9 +91,29 @@ def validate_flow(body: ValidateRequest):
 
 @router.get("/meta")
 def flows_meta():
+    from app.flow.llm import llm_enabled
+    from app.flow.secrets import available_secret_names
     from app.tasks.scheduler import SCHEDULE_TIMEZONE
 
-    return {"schedule_timezone": SCHEDULE_TIMEZONE}
+    return {
+        "schedule_timezone": SCHEDULE_TIMEZONE,
+        "llm_enabled": llm_enabled(),
+        "secrets": available_secret_names(),  # names only, never values
+    }
+
+
+class NotifyTestRequest(BaseModel):
+    webhook_url: str = Field(pattern=r"^https?://")
+
+
+@router.post("/notify-test")
+async def notify_test(body: NotifyTestRequest):
+    from app.flow.notify import build_payload, send_webhook
+
+    payload = build_payload("test", None, "test", "completed", 0, 0)
+    payload["text"] = "PCrawler: test notification"
+    ok, status_code, error = await send_webhook(body.webhook_url, payload)
+    return {"ok": ok, "status_code": status_code, "error": error}
 
 
 @router.get("/{flow_id}")
@@ -203,7 +223,12 @@ async def run_flow(flow_id: int):
 
     execution_id = created["execution_id"]
     try:
-        task = await run_flow_task.kiq(exec_id=execution_id, definition=created["definition"])
+        task = await run_flow_task.kiq(
+            exec_id=execution_id,
+            definition=created["definition"],
+            flow_id=flow_id,
+            flow_name=created["flow_name"],
+        )
     except Exception as e:
         await asyncio.to_thread(mark_execution_failed, execution_id, f"Failed to queue task: {e}")
         raise HTTPException(status_code=503, detail=f"Failed to queue task: {e}")

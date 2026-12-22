@@ -133,7 +133,7 @@ def _add_missing_columns():
     additions = {
         "crawler_flows": {
             "schedule": "VARCHAR(100)",
-            "schedule_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+            "schedule_enabled": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
     }
     inspector = inspect(engine)

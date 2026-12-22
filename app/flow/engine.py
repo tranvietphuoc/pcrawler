@@ -60,6 +60,7 @@ class FlowEngine:
         limits: Optional[PreviewLimits] = None,
         collect_records: bool = False,
         max_errors_kept: int = 200,
+        llm=None,  # LlmClient; created lazily from env when an llm_extract node runs
     ):
         self.flow = flow
         self.fetcher = fetcher
@@ -68,6 +69,7 @@ class FlowEngine:
         self.limits = limits  # preview mode caps; None = full run
         self.collect_records = collect_records
         self.max_errors_kept = max_errors_kept
+        self._llm = llm
 
         self.stats: Dict[str, NodeStats] = defaultdict(NodeStats)
         self.errors: List[Dict[str, Optional[str]]] = []
@@ -83,6 +85,12 @@ class FlowEngine:
     # ------------------------------------------------------------ public
 
     async def run(self) -> FlowRunResult:
+        session = self.flow.settings.session
+        if session and hasattr(self.fetcher, "prepare_session"):
+            # Login failure aborts the whole run: every page would fail anyway
+            await self.fetcher.prepare_session(session)
+            self.log("[session] ready")
+
         start = next(n for n in self.flow.nodes if n.type == "start")
         self._queue.put_nowait((start.id, Item(url=None)))
 
@@ -205,6 +213,22 @@ class FlowEngine:
             record = {**item.record, **row, "source_url": item.url}
             outputs.append(Item(url=item.url, record=record))
         return outputs
+
+    async def _on_llm_extract(self, node, item: Item) -> List[Item]:
+        from app.flow.extract import page_text
+        from app.flow.llm import OpenAICompatibleLlm, build_prompt, normalize_llm_output
+
+        if item.html is None:
+            return []
+        if self._llm is None:
+            self._llm = OpenAICompatibleLlm()
+        system, user = build_prompt(node.config, page_text(item.html), item.url or "")
+        data = await self._llm.complete_json(system, user)
+        rows = normalize_llm_output(node.config, data)
+        return [
+            Item(url=item.url, record={**item.record, **row, "source_url": item.url})
+            for row in rows
+        ]
 
     async def _on_follow(self, node, item: Item) -> List[Item]:
         cfg = node.config

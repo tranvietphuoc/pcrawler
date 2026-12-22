@@ -1,6 +1,6 @@
 // Mirrors app/flow/schema.py — keep in sync.
 
-export type NodeType = 'start' | 'fetch' | 'paginate' | 'extract' | 'follow' | 'save'
+export type NodeType = 'start' | 'fetch' | 'paginate' | 'extract' | 'llm_extract' | 'follow' | 'save'
 
 export interface Position {
   x: number
@@ -87,6 +87,18 @@ export interface ExtractConfig {
   fields: FieldRule[]
 }
 
+export interface LlmField {
+  name: string
+  description: string
+}
+
+export interface LlmExtractConfig {
+  instructions: string
+  fields: LlmField[]
+  multiple: boolean
+  max_chars: number
+}
+
 export interface FollowConfig {
   url_field: string | null
   link_selector: string | null
@@ -103,6 +115,7 @@ export interface NodeConfigMap {
   fetch: FetchConfig
   paginate: PaginateConfig
   extract: ExtractConfig
+  llm_extract: LlmExtractConfig
   follow: FollowConfig
   save: SaveConfig
 }
@@ -123,10 +136,36 @@ export interface FlowEdgeDef {
   target: string
 }
 
+export interface CookieDef {
+  name: string
+  value: string
+  domain: string
+  path: string
+}
+
+export interface SessionConfig {
+  login_url: string | null
+  actions: BrowserAction[]
+  success_selector: string | null
+  cookies: CookieDef[]
+  headers: Record<string, string>
+}
+
+export type NotifyEvent = 'failed' | 'completed' | 'no_records'
+
+export const NOTIFY_EVENTS: readonly NotifyEvent[] = ['failed', 'completed', 'no_records']
+
+export interface NotifyConfig {
+  webhook_url: string
+  on: NotifyEvent[]
+}
+
 export interface FlowSettings {
   max_concurrent: number
   max_items: number | null
   delay_ms: number
+  session: SessionConfig | null
+  notify: NotifyConfig | null
 }
 
 export interface FlowDefinition {
@@ -137,9 +176,10 @@ export interface FlowDefinition {
 
 export const ALLOWED_EDGES: Record<NodeType, readonly NodeType[]> = {
   start: ['fetch'],
-  fetch: ['paginate', 'extract', 'follow'],
-  paginate: ['extract', 'follow'],
+  fetch: ['paginate', 'extract', 'llm_extract', 'follow'],
+  paginate: ['extract', 'llm_extract', 'follow'],
   extract: ['follow', 'save'],
+  llm_extract: ['follow', 'save'],
   follow: ['fetch'],
   save: [],
 }
@@ -149,6 +189,7 @@ export const NODE_TYPES: readonly NodeType[] = [
   'fetch',
   'paginate',
   'extract',
+  'llm_extract',
   'follow',
   'save',
 ]
@@ -179,6 +220,14 @@ export interface FlowUpsert {
 
 export interface FlowMeta {
   schedule_timezone: string
+  llm_enabled: boolean
+  secrets: string[]
+}
+
+export interface NotifyTestResult {
+  ok: boolean
+  status_code: number | null
+  error: string | null
 }
 
 export interface PreviewLimits {

@@ -18,6 +18,7 @@ dependencies = [
     "playwright>=1.58.0",
     "prometheus-client>=0.21.1",
     "psutil>=7.2.2",
+    "psycopg[binary]>=3.2",
     "pyyaml>=6.0.1",
     "redis>=7.1.0",
     "sqlalchemy>=2.0.46",

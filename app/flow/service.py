@@ -53,7 +53,7 @@ def create_flow_execution(flow_id: int, trigger: str = "manual") -> dict:
         )
         db.add(execution)
         db.commit()
-        return {"execution_id": execution.id, "definition": definition}
+        return {"execution_id": execution.id, "definition": definition, "flow_name": flow.name}
 
 
 def mark_execution_failed(execution_id: str, error: str) -> None:

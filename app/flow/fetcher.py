@@ -6,11 +6,11 @@ import json
 import logging
 import os
 import socket
-from dataclasses import dataclass
-from typing import List, Optional, Protocol
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Protocol
 
 from app.flow.extract import parse_json_payload, visible_text_length
-from app.flow.schema import BrowserAction, FetchConfig
+from app.flow.schema import BrowserAction, FetchConfig, SessionConfig
 
 logger = logging.getLogger(__name__)
 
@@ -55,13 +55,41 @@ class Fetcher(Protocol):
     async def fetch(self, url: str, config: FetchConfig) -> FetchResult: ...
 
 
+MAX_REDIRECTS = 10
+
+
+@dataclass
+class SessionState:
+    """Auth applied to every fetch: cookies (Playwright cookie dicts) + extra headers."""
+
+    cookies: List[dict] = field(default_factory=list)
+    headers: Dict[str, str] = field(default_factory=dict)
+
+    def cookie_header(self, url: str) -> Optional[str]:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        path = parsed.path or "/"
+        pairs = []
+        for c in self.cookies:
+            domain = (c.get("domain") or "").lstrip(".")
+            if domain and (host == domain or host.endswith("." + domain)) and path.startswith(
+                c.get("path") or "/"
+            ):
+                pairs.append(f"{c['name']}={c['value']}")
+        return "; ".join(pairs) or None
+
+
 async def _run_actions(page, actions: List[BrowserAction], timeout_ms: int) -> None:
+    from app.flow.secrets import resolve_secrets
+
     for action in actions:
         for _ in range(action.times):
             if action.type == "click":
                 await page.click(action.selector, timeout=timeout_ms)
             elif action.type == "type":
-                await page.fill(action.selector, action.value or "", timeout=timeout_ms)
+                await page.fill(action.selector, resolve_secrets(action.value or ""), timeout=timeout_ms)
             elif action.type == "scroll":
                 await page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
             elif action.type == "wait_for":
@@ -70,11 +98,57 @@ async def _run_actions(page, actions: List[BrowserAction], timeout_ms: int) -> N
                 await page.wait_for_timeout(action.ms)
 
 
+async def _check_redirect_chain(response) -> None:
+    """Refuse content reached through a redirect to an internal address."""
+    request = response.request if response else None
+    while request is not None:
+        await ensure_public_url(request.url)
+        request = request.redirected_from
+
+
 class EngineFetcher:
     """Production fetcher reusing the crawl engine's httpx client and browser pool."""
 
-    def __init__(self, polite: bool = True):
+    def __init__(self, polite: bool = True, session: Optional[SessionState] = None):
         self.polite = polite
+        self.session = session
+
+    async def prepare_session(self, config: SessionConfig) -> None:
+        """Log in once per run (if configured) and keep cookies/headers for all fetches."""
+        from app.flow.secrets import resolve_mapping, resolve_secrets
+
+        cookies = [
+            {"name": c.name, "value": resolve_secrets(c.value), "domain": c.domain, "path": c.path}
+            for c in config.cookies
+        ]
+        headers = resolve_mapping(config.headers)
+
+        if config.login_url:
+            from app.engine.crawl import browser_service
+
+            await ensure_public_url(config.login_url)
+            context, page = await browser_service.create_context()
+            try:
+                if cookies:
+                    await context.add_cookies(cookies)
+                if headers:
+                    await context.set_extra_http_headers(headers)
+                response = await page.goto(config.login_url, wait_until="domcontentloaded", timeout=60000)
+                await _check_redirect_chain(response)
+                await _run_actions(page, config.actions, 60000)
+                if config.success_selector:
+                    try:
+                        await page.wait_for_selector(config.success_selector, timeout=30000)
+                    except Exception as e:
+                        raise PermissionError(
+                            f"Login failed: success_selector {config.success_selector!r} not found"
+                        ) from e
+                cookies = await context.cookies()
+            finally:
+                await browser_service.close_context(context)
+            logger.info(f"[Flow] Logged in via {config.login_url} ({len(cookies)} cookies)")
+
+        self.session = SessionState(cookies=cookies, headers=headers)
 
     def _proxy(self, config: FetchConfig) -> Optional[dict]:
         if not config.use_proxy:
@@ -84,16 +158,59 @@ class EngineFetcher:
         return proxy_manager.get_proxy() if proxy_manager.enabled else None
 
     async def fetch_static(self, url: str, config: FetchConfig) -> FetchResult:
-        from app.engine.crawl import fetch_page_fast
+        """httpx fetch that follows redirects manually so every hop is SSRF-checked."""
+        import random
 
-        html = await fetch_page_fast(
-            url,
-            respect_robots=config.respect_robots,
-            polite=self.polite,
-            proxy=self._proxy(config),
-            timeout=config.timeout_s,
-        )
-        return FetchResult(html=html, final_url=url)
+        import httpx
+
+        from app.engine.crawl import _HTTPX_USER_AGENTS, _get_httpx_client
+        from app.engine.utils.rate_limiter import polite_delay
+        from app.engine.utils.robots_checker import check_robots, get_recommended_delay
+
+        if config.respect_robots:
+            if not await check_robots(url):
+                raise PermissionError(f"Blocked by robots.txt: {url}")
+            delay = await get_recommended_delay(url)
+            if delay:
+                await asyncio.sleep(delay)
+        if self.polite:
+            await polite_delay(url)
+
+        proxy = self._proxy(config)
+        own_client = None
+        if proxy and proxy.get("server"):
+            own_client = httpx.AsyncClient(timeout=float(config.timeout_s), proxy=proxy["server"])
+            client = own_client
+        else:
+            client = await _get_httpx_client()
+
+        base_headers = {
+            "User-Agent": random.choice(_HTTPX_USER_AGENTS),
+            "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+            "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+        }
+        try:
+            current = url
+            for _ in range(MAX_REDIRECTS + 1):
+                await ensure_public_url(current)
+                headers = dict(base_headers)
+                if self.session:
+                    headers.update(self.session.headers)
+                    cookie = self.session.cookie_header(current)
+                    if cookie:
+                        headers["Cookie"] = cookie
+                response = await client.get(
+                    current, headers=headers, follow_redirects=False, timeout=config.timeout_s
+                )
+                if response.is_redirect and response.headers.get("location"):
+                    current = str(response.url.join(response.headers["location"]))
+                    continue
+                response.raise_for_status()
+                return FetchResult(html=response.text, final_url=str(response.url))
+            raise RuntimeError(f"Too many redirects: {url}")
+        finally:
+            if own_client:
+                await own_client.aclose()
 
     async def fetch_browser(self, url: str, config: FetchConfig) -> FetchResult:
         from app.engine.crawl import browser_service
@@ -107,6 +224,11 @@ class EngineFetcher:
 
         timeout_ms = config.timeout_s * 1000
         context, page = await browser_service.create_context(proxy=self._proxy(config))
+        if self.session:
+            if self.session.cookies:
+                await context.add_cookies(self.session.cookies)
+            if self.session.headers:
+                await context.set_extra_http_headers(self.session.headers)
         captured: List[asyncio.Task] = []
         needle = config.capture_json_url_contains
 
@@ -124,12 +246,14 @@ class EngineFetcher:
 
             page.on("response", _on_response)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            await _check_redirect_chain(response)
             if config.wait_for:
                 await page.wait_for_selector(config.wait_for, timeout=timeout_ms)
             if config.wait_after_ms:
                 await page.wait_for_timeout(config.wait_after_ms)
             await _run_actions(page, config.actions, timeout_ms)
+            await ensure_public_url(page.url)  # JS-driven navigation after load
             if needle:
                 bodies = [b for b in await asyncio.gather(*captured) if b is not None]
                 logger.info(f"[Flow] captured {len(bodies)} JSON responses matching {needle!r}")
@@ -139,8 +263,9 @@ class EngineFetcher:
             await browser_service.close_context(context)
 
     async def fetch(self, url: str, config: FetchConfig) -> FetchResult:
-        # Note: redirects are not re-checked; acceptable for the threat model
-        # (blocks direct targeting), tighten if exposed to untrusted users.
+        # Static fetch checks every redirect hop before requesting it. The browser
+        # checks the redirect chain after loading (requests already sent, but
+        # internal responses are never returned to the user).
         await ensure_public_url(url)
         needs_browser = bool(config.actions or config.wait_for or config.capture_json_url_contains)
         if config.render == "browser" or (config.render == "auto" and needs_browser):

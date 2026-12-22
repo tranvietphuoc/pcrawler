@@ -25,7 +25,7 @@ import type { ScheduleValue } from '../components/panels/ScheduleForm'
 import type { PickFn } from '../components/panels/inputs'
 import { DEFAULT_SETTINGS, NODE_META, defaultConfig } from '../lib/defaults'
 import { canConnect, firstStartUrl, fromCanvas, nextNodeId, toCanvas, type AppNode } from '../lib/graph'
-import { NODE_TYPES, type FlowSettings, type NodeConfigMap, type NodeType, type PreviewResult } from '../types/flow'
+import { NODE_TYPES, type FlowMeta, type FlowSettings, type NodeConfigMap, type NodeType, type PreviewResult } from '../types/flow'
 
 type Tab = 'editor' | 'executions'
 
@@ -42,7 +42,7 @@ function Editor({ flowId }: { flowId: number }) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState<string | null>(null)
   const [schedule, setSchedule] = useState<ScheduleValue>({ schedule: null, schedule_enabled: false })
-  const [timezone, setTimezone] = useState<string | null>(null)
+  const [meta, setMeta] = useState<FlowMeta | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -65,14 +65,14 @@ function Editor({ flowId }: { flowId: number }) {
       const canvas = toCanvas(res.value.definition)
       setNodes(canvas.nodes)
       setEdges(canvas.edges)
-      setSettings(res.value.definition.settings)
+      setSettings({ ...DEFAULT_SETTINGS, ...res.value.definition.settings })
       setName(res.value.name)
       setDescription(res.value.description)
       setSchedule({ schedule: res.value.schedule, schedule_enabled: res.value.schedule_enabled })
       setLoaded(true)
     })
     void attempt(api.meta()).then((res) => {
-      if (res.ok) setTimezone(res.value.schedule_timezone)
+      if (res.ok) setMeta(res.value)
     })
   }, [flowId, setNodes, setEdges])
 
@@ -226,13 +226,16 @@ function Editor({ flowId }: { flowId: number }) {
                 onConfigChange={(config) => updateSelected({ config })}
                 onLabelChange={(label) => updateSelected({ label })}
                 onDelete={deleteSelected}
+                llmEnabled={meta ? meta.llm_enabled : null}
               />
             ) : (
               <SettingsForm
                 settings={settings}
                 onChange={setSettings}
                 schedule={schedule}
-                timezone={timezone}
+                timezone={meta?.schedule_timezone ?? null}
+                secrets={meta?.secrets ?? []}
+                pick={pick}
                 onScheduleChange={setSchedule}
               />
             )}

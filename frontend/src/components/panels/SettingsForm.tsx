@@ -1,6 +1,8 @@
 import type { FlowSettings } from '../../types/flow'
-import { NumberInput } from './inputs'
+import { NumberInput, type PickFn } from './inputs'
+import { NotifyForm } from './NotifyForm'
 import { ScheduleForm, type ScheduleValue } from './ScheduleForm'
+import { SessionForm } from './SessionForm'
 
 interface SettingsFormProps {
   settings: FlowSettings
@@ -8,9 +10,19 @@ interface SettingsFormProps {
   schedule: ScheduleValue
   timezone: string | null
   onScheduleChange: (value: ScheduleValue) => void
+  secrets: string[]
+  pick: PickFn
 }
 
-export function SettingsForm({ settings, onChange, schedule, timezone, onScheduleChange }: SettingsFormProps) {
+export function SettingsForm({
+  settings,
+  onChange,
+  schedule,
+  timezone,
+  onScheduleChange,
+  secrets,
+  pick,
+}: SettingsFormProps) {
   return (
     <div className="panel-body">
       <div className="panel-title">
@@ -39,6 +51,13 @@ export function SettingsForm({ settings, onChange, schedule, timezone, onSchedul
         onChange={(v) => onChange({ ...settings, delay_ms: v ?? 0 })}
       />
       <ScheduleForm value={schedule} timezone={timezone} onChange={onScheduleChange} />
+      <SessionForm
+        value={settings.session}
+        secrets={secrets}
+        pick={pick}
+        onChange={(session) => onChange({ ...settings, session })}
+      />
+      <NotifyForm value={settings.notify} onChange={(notify) => onChange({ ...settings, notify })} />
       <p className="muted">Chọn một node trên canvas để cấu hình.</p>
     </div>
   )

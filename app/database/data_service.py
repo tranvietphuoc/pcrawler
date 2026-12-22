@@ -292,12 +292,10 @@ class DataService:
         # Infer schema từ sample data
         schema = []
         for key, value in sample_data.items():
-            col_type = "String"  # Default
-
-            if isinstance(value, int):
-                col_type = "Integer"
-            elif isinstance(value, str) and len(value) > 255:
-                col_type = "Text"
+            # Always text: crawled values vary between rows (a field that is "12"
+            # on one page is "12 items" on the next). SQLite tolerates mismatches,
+            # Postgres rejects them, so inferred columns stay untyped.
+            col_type = "Text"
 
             schema.append({"name": key, "type": col_type})
 
@@ -531,7 +529,7 @@ class DataService:
         if not valid_data:
             return False
 
-        # Use SQLite upsert: INSERT OR REPLACE
+        # Upsert (INSERT ... ON CONFLICT DO UPDATE: SQLite >= 3.24 and Postgres)
         col_names = list(valid_data.keys())
         placeholders = ", ".join([f":{c}" for c in col_names])
         cols_str = ", ".join([f'"{c}"' for c in col_names])
@@ -619,7 +617,7 @@ class DataService:
                 if key not in row:
                     row[key] = None
 
-        # Use upsert (INSERT OR REPLACE) if source_url exists
+        # Upsert (INSERT ... ON CONFLICT DO UPDATE: SQLite >= 3.24 and Postgres)
         from sqlalchemy import text
 
         col_list = sorted(all_keys)  # consistent column order

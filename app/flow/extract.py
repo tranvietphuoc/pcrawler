@@ -260,3 +260,13 @@ def visible_text_length(html: str) -> int:
     for bad in root.xpath("//script|//style|//noscript"):
         bad.drop_tree()
     return len(_normalize(root.text_content()))
+
+
+def page_text(html: str) -> str:
+    """Readable text for LLMs: JSON as-is, HTML without scripts/styles."""
+    if parse_json_payload(html) is not None:
+        return html
+    root = parse_html(html)
+    for bad in root.xpath("//script|//style|//noscript|//svg"):
+        bad.drop_tree()
+    return _normalize(root.text_content())

@@ -6,6 +6,7 @@ import type {
   FlowRecord,
   FlowSummary,
   FlowMeta,
+  NotifyTestResult,
   FlowUpsert,
   PreviewLimits,
   PreviewResult,
@@ -87,6 +88,8 @@ export const api = {
       wait_after_ms: waitAfterMs,
       actions,
     }),
+  notifyTest: (webhookUrl: string) =>
+    request<NotifyTestResult>('POST', '/flows/notify-test', { webhook_url: webhookUrl }),
   runFlow: (id: number) =>
     request<{ execution_id: string; status: string }>('POST', `/flows/${id}/run`),
   listExecutions: (id: number) => request<ExecutionSummary[]>('GET', `/flows/${id}/executions`),

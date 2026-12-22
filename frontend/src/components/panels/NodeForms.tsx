@@ -6,6 +6,8 @@ import type {
   FieldKind,
   FieldRule,
   FollowConfig,
+  LlmExtractConfig,
+  LlmField,
   PaginateConfig,
   SaveConfig,
   StartConfig,
@@ -15,6 +17,7 @@ import type {
 import { defaultAction, defaultField, defaultTransform } from '../../lib/defaults'
 import {
   Checkbox,
+  Labeled,
   LinesInput,
   NumberInput,
   Select,
@@ -130,19 +133,44 @@ export function FetchForm({ config, onChange, pick }: FormProps<FetchConfig>) {
       </div>
       <Checkbox label="Tuân thủ robots.txt" checked={config.respect_robots} onChange={(respect_robots) => onChange({ ...config, respect_robots })} />
       <Checkbox label="Dùng proxy xoay vòng" checked={config.use_proxy} onChange={(use_proxy) => onChange({ ...config, use_proxy })} />
+      <ActionsEditor actions={config.actions} pick={pick} onChange={(actions) => onChange({ ...config, actions })} />
+    </>
+  )
+}
+
+export function ActionsEditor({
+  actions,
+  onChange,
+  pick,
+  title = 'Thao tác trình duyệt',
+  validateValue,
+}: {
+  actions: BrowserAction[]
+  onChange: (actions: BrowserAction[]) => void
+  pick: PickFn
+  title?: string
+  validateValue?: (action: BrowserAction) => string | null
+}) {
+  return (
+    <>
       <div className="section-title">
-        Thao tác trình duyệt
-        <button onClick={() => onChange({ ...config, actions: [...config.actions, defaultAction()] })}>+ Thêm</button>
+        {title}
+        <button onClick={() => onChange([...actions, defaultAction()])}>+ Thêm</button>
       </div>
-      {config.actions.map((action, i) => (
-        <ActionEditor
-          key={i}
-          action={action}
-          pick={pick}
-          onChange={(a) => onChange({ ...config, actions: replaceAt(config.actions, i, a) })}
-          onRemove={() => onChange({ ...config, actions: removeAt(config.actions, i) })}
-        />
-      ))}
+      {actions.map((action, i) => {
+        const warning = validateValue ? validateValue(action) : null
+        return (
+          <div key={i}>
+            <ActionEditor
+              action={action}
+              pick={pick}
+              onChange={(a) => onChange(replaceAt(actions, i, a))}
+              onRemove={() => onChange(removeAt(actions, i))}
+            />
+            {warning && <p className="warn">{warning}</p>}
+          </div>
+        )
+      })}
     </>
   )
 }
@@ -391,6 +419,70 @@ export function SaveForm({ config, onChange }: FormProps<SaveConfig>) {
         label="Khoá duy nhất (upsert)"
         value={config.unique_key}
         onChange={(unique_key) => onChange({ ...config, unique_key: unique_key ?? '' })}
+      />
+    </>
+  )
+}
+
+// ------------------------------------------------------------ llm_extract
+
+export function LlmExtractForm({
+  config,
+  onChange,
+  llmEnabled,
+}: FormProps<LlmExtractConfig> & { llmEnabled: boolean | null }) {
+  const setField = (i: number, field: LlmField) => onChange({ ...config, fields: replaceAt(config.fields, i, field) })
+  return (
+    <>
+      {llmEnabled === false && <p className="warn">Chưa cấu hình LLM_BASE_URL/LLM_MODEL trên server</p>}
+      <Labeled label="Hướng dẫn cho LLM" hint="Mô tả ngắn trang này là gì và cần lấy gì">
+        <textarea
+          rows={4}
+          value={config.instructions}
+          onChange={(e) => onChange({ ...config, instructions: e.target.value })}
+        />
+      </Labeled>
+      <div className="section-title">
+        Fields
+        <button
+          onClick={() =>
+            onChange({ ...config, fields: [...config.fields, { name: `field_${config.fields.length + 1}`, description: '' }] })
+          }
+        >
+          + Thêm
+        </button>
+      </div>
+      {config.fields.map((field, i) => (
+        <div className="card" key={i}>
+          <div className="row">
+            <TextInput label="Tên cột" value={field.name} onChange={(name) => setField(i, { ...field, name: name ?? '' })} />
+            <button
+              className="ghost danger"
+              disabled={config.fields.length <= 1}
+              onClick={() => onChange({ ...config, fields: removeAt(config.fields, i) })}
+            >
+              Xoá
+            </button>
+          </div>
+          <TextInput
+            label="Mô tả"
+            value={field.description}
+            placeholder="vd: số điện thoại liên hệ"
+            onChange={(description) => setField(i, { ...field, description: description ?? '' })}
+          />
+        </div>
+      ))}
+      <Checkbox
+        label="Trang chứa nhiều bản ghi (danh sách)"
+        checked={config.multiple}
+        onChange={(multiple) => onChange({ ...config, multiple })}
+      />
+      <NumberInput
+        label="Số ký tự tối đa gửi cho LLM"
+        value={config.max_chars}
+        min={500}
+        max={200000}
+        onChange={(v) => onChange({ ...config, max_chars: v ?? 20000 })}
       />
     </>
   )

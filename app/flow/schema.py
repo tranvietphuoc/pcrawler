@@ -139,6 +139,20 @@ class ExtractConfig(BaseModel):
     fields: List[FieldRule] = Field(min_length=1)
 
 
+class LlmField(BaseModel):
+    name: str = Field(pattern=IDENTIFIER_PATTERN)
+    description: str = ""
+
+
+class LlmExtractConfig(BaseModel):
+    """Let an LLM read the page text and return the requested fields as JSON."""
+
+    instructions: str = ""
+    fields: List[LlmField] = Field(min_length=1)
+    multiple: bool = False  # True: page contains a list of records
+    max_chars: int = Field(20000, ge=500, le=200000)  # page text sent to the model
+
+
 class FollowConfig(BaseModel):
     # Either take the URL from a record field (after extract),
     # or collect links from the page with a selector (after fetch).
@@ -187,6 +201,11 @@ class ExtractNode(_NodeBase):
     config: ExtractConfig
 
 
+class LlmExtractNode(_NodeBase):
+    type: Literal["llm_extract"]
+    config: LlmExtractConfig
+
+
 class FollowNode(_NodeBase):
     type: Literal["follow"]
     config: FollowConfig
@@ -198,16 +217,19 @@ class SaveNode(_NodeBase):
 
 
 FlowNode = Annotated[
-    Union[StartNode, FetchNode, PaginateNode, ExtractNode, FollowNode, SaveNode],
+    Union[
+        StartNode, FetchNode, PaginateNode, ExtractNode, LlmExtractNode, FollowNode, SaveNode
+    ],
     Field(discriminator="type"),
 ]
 
 # Which node types may feed which (enforced on save, mirrored in the frontend)
 ALLOWED_EDGES: Dict[str, set] = {
     "start": {"fetch"},
-    "fetch": {"paginate", "extract", "follow"},
-    "paginate": {"extract", "follow"},
+    "fetch": {"paginate", "extract", "llm_extract", "follow"},
+    "paginate": {"extract", "llm_extract", "follow"},
     "extract": {"follow", "save"},
+    "llm_extract": {"follow", "save"},
     "follow": {"fetch"},
     "save": set(),
 }
@@ -219,10 +241,48 @@ class FlowEdge(BaseModel):
     target: str
 
 
+class CookieDef(BaseModel):
+    name: str = Field(min_length=1)
+    value: str  # may contain {{secret:NAME}}
+    domain: str = Field(min_length=1)  # e.g. ".example.com"
+    path: str = "/"
+
+
+class SessionConfig(BaseModel):
+    """
+    Authenticated crawling. Before the run, optionally open `login_url` in a
+    browser and perform `actions` (fill username/password, click submit); the
+    resulting cookies plus `cookies`/`headers` are applied to every fetch.
+    Values may reference secrets as {{secret:NAME}} (env FLOW_SECRET_NAME),
+    so credentials are never stored in the flow definition.
+    """
+
+    login_url: Optional[str] = None
+    actions: List[BrowserAction] = Field(default_factory=list)
+    success_selector: Optional[str] = None  # must appear after login, else fail fast
+    cookies: List[CookieDef] = Field(default_factory=list)
+    headers: Dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _login_needs_url(self):
+        if (self.actions or self.success_selector) and not self.login_url:
+            raise ValueError("session actions/success_selector require login_url")
+        return self
+
+
+class NotifyConfig(BaseModel):
+    webhook_url: str = Field(pattern=r"^https?://")
+    on: List[Literal["failed", "completed", "no_records"]] = Field(
+        default_factory=lambda: ["failed", "no_records"]
+    )
+
+
 class FlowSettings(BaseModel):
     max_concurrent: int = Field(5, ge=1, le=50)
     max_items: Optional[int] = Field(None, ge=1)  # stop after N saved records
     delay_ms: int = Field(0, ge=0, le=60000)  # extra delay between fetches
+    session: Optional[SessionConfig] = None
+    notify: Optional[NotifyConfig] = None
 
 
 class FlowDefinition(BaseModel):

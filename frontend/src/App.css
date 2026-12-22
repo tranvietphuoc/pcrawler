@@ -72,6 +72,10 @@ textarea { resize: vertical; width: 100%; }
 .status { padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #e2e8f0; }
 .status-running, .status-queued { background: #dbeafe; color: #1d4ed8; }
 .status-completed { background: #dcfce7; color: #15803d; }
+.status-completed_with_errors { background: #fef3c7; color: #b45309; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 8px; }
+.chip { padding: 1px 8px; border-radius: 10px; border: 1px solid #cbd5e1; background: #f8fafc; font-size: 11px; cursor: pointer; }
+.warn { color: #b45309; font-size: 12px; margin: 2px 0 6px; }
 .status-failed { background: #fee2e2; color: var(--danger); }
 
 /* editor */

@@ -632,6 +632,8 @@ async def crawl_batch_auto(request: BatchAutoRequest):
 
         # Claim atomically in one statement: concurrent callers (N8N retries,
         # overlapping cron) can't both grab the same rows or start two batches.
+        # The outer `status = 'pending'` matters on Postgres: a blocked concurrent
+        # UPDATE re-checks it on the locked row (subqueries are not re-run).
         claimed = db.execute(
             text("""
             UPDATE crawl_queue
@@ -644,6 +646,7 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                 ORDER BY batch_number, id
                 LIMIT :batch_size
             )
+            AND status = 'pending'
             AND NOT EXISTS (
                 SELECT 1 FROM crawl_queue WHERE status = 'processing'
             )

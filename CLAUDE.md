@@ -74,6 +74,12 @@ Direct API Call ───────┘    (app.api)                        (ap
 - API: `app/api/routers/flows.py` (`/flows` CRUD, `/flows/preview`, `/flows/render`, `/flows/{id}/run`); task `run_flow_task` in `app/worker.py` runs a definition snapshot
 - JSON: payloads starting with `{`/`[` are treated as JSON — `item_path` + field `kind: json` use a mini path syntax (`a.b[0]`, `items[*].name`); paginate/follow selectors become JSON paths. Browser fetch can capture XHR JSON via `capture_json_url_contains`
 - Scheduling: flows have `schedule` (5-field cron, `SCHEDULE_TIMEZONE`) + `schedule_enabled`. `app/tasks/scheduler.py` reads them from DB each tick; run exactly ONE `taskiq scheduler app.tasks.scheduler:scheduler` process (compose service `scheduler`). Ticks are skipped while the previous run is active
+- Session/login: `settings.session` (login via browser actions once per run → cookies + headers applied to static and browser fetches). Secrets: `{{secret:NAME}}` → env `FLOW_SECRET_NAME` (`app/flow/secrets.py`); never store raw credentials in definitions
+- `llm_extract` node: OpenAI-compatible endpoint via `LLM_BASE_URL`/`LLM_MODEL`/`LLM_API_KEY` (`app/flow/llm.py`); engine accepts an injected `llm` for tests
+- Notifications: `settings.notify` webhook (Slack-style `text`) on failed/completed/no_records; runs end as `completed`, `completed_with_errors` or `failed`
+- SSRF: `ensure_public_url` on every URL; static fetch follows redirects manually and checks each hop; browser checks the redirect chain before returning content. `FLOW_ALLOW_PRIVATE_URLS=true` for local dev only
+- Postgres: `DATABASE_URL=postgresql+psycopg://...`, compose `--profile postgres`; `scripts/migrate_sqlite_to_postgres.py` copies data. Inferred dynamic columns are TEXT (Postgres is strict about types). Run tests on both: `DATABASE_URL=... uv run pytest tests/test_flow_*.py tests/test_queue_db.py`
+- Config template: `.env.example`
 - New columns on existing tables must be added in `_add_missing_columns()` (models.py) — there are no migrations
 - Example flows in `config/flows/*.json` are seeded when the table is empty
 - Frontend: `frontend/` (Vite + React Flow), dev `npm run dev` (proxies `/api` → :8000), docker service `frontend` on :8080

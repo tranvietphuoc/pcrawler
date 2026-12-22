@@ -10,12 +10,21 @@ services:
     environment:
       - REDIS_URL=redis://redis:6379/0
       - REDIS_CACHE_URL=redis://redis:6379/1
-      - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
+      # Postgres: DATABASE_URL=postgresql+psycopg://pcrawler:${POSTGRES_PASSWORD}@postgres:5432/pcrawler
+      # and `docker compose --profile postgres up -d`
+      - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/crawler_orchestrator.db}
       - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - TASKIQ_IDLE_TIMEOUT_MS=${TASKIQ_IDLE_TIMEOUT_MS:-7200000}
       - BATCH_STALE_MINUTES=${BATCH_STALE_MINUTES:-150}
       - SCHEDULE_TIMEZONE=${SCHEDULE_TIMEZONE:-Asia/Ho_Chi_Minh}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+    # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
+    env_file:
+      - path: .env
+        required: false
     networks:
       - pcrawler-network
 
@@ -82,6 +91,28 @@ services:
     networks:
       - pcrawler-network
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: pcrawler-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=pcrawler
+      # Required when using this profile (postgres refuses to start without it)
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
+      - POSTGRES_DB=pcrawler
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - pcrawler-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pcrawler"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   redis:
     image: redis:7-alpine
     container_name: pcrawler-redis
@@ -112,6 +143,7 @@ services:
       retries: 5
 
 volumes:
+  postgres_data:
   redis_data:
 
 networks:

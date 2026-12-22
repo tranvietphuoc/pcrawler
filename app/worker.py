@@ -81,7 +81,7 @@ def update_execution_status(exec_id, status, error=None, logs=None):
                 execution.error = str(error)
             if logs:
                 execution.logs = _trim_logs(logs)
-            if status in ["completed", "failed"]:
+            if status in ["completed", "completed_with_errors", "failed"]:
                 execution.completed_at = datetime.utcnow()
             db.commit()
     except Exception as e:
@@ -471,6 +471,8 @@ async def run_dynamic_batch_crawl_task(
 async def run_flow_task(
     exec_id: str,
     definition: dict,
+    flow_id: Optional[int] = None,
+    flow_name: str = "",
     data_service: DataService = TaskiqDepends(get_data_service),
 ) -> dict:
     """
@@ -482,9 +484,20 @@ async def run_flow_task(
     from app.flow.fetcher import EngineFetcher
     from app.flow.schema import FlowDefinition
 
-    if get_execution_status(exec_id) in ("completed", "cancelled"):
+    if get_execution_status(exec_id) in ("completed", "completed_with_errors", "cancelled"):
         return {"status": "skipped", "reason": "already finished"}
     update_execution_status(exec_id, "running")
+
+    from app.flow.notify import build_payload, events_for, send_webhook
+
+    notify_cfg = (definition.get("settings") or {}).get("notify")
+
+    async def notify(status: str, saved: int, errors: int):
+        if not notify_cfg or not events_for(status, saved) & set(notify_cfg.get("on", [])):
+            return
+        payload = build_payload(flow_name, flow_id, exec_id, status, saved, errors)
+        ok, code, err = await send_webhook(notify_cfg["webhook_url"], payload)
+        log(f"[notify] webhook {'sent' if ok else 'failed'} ({code or err})")
 
     collected_logs: List[str] = []
     last_flush = [0]
@@ -503,10 +516,12 @@ async def run_flow_task(
     try:
         flow = FlowDefinition.model_validate(definition)
         result = await FlowEngine(flow, EngineFetcher(), sink=sink, log=log).run()
+        status = "completed_with_errors" if result.errors else "completed"
         log(f"Flow complete: {result.saved} records saved, {len(result.errors)} errors")
-        update_execution_status(exec_id, "completed", logs=collected_logs)
+        await notify(status, result.saved, len(result.errors))
+        update_execution_status(exec_id, status, logs=collected_logs)
         return {
-            "status": "success",
+            "status": status,
             "saved": result.saved,
             "node_stats": result.node_stats,
             "errors": result.errors[:50],
@@ -516,6 +531,7 @@ async def run_flow_task(
 
         err_msg = f"{e}\n{traceback.format_exc()}"
         log(f"Critical Error: {e}")
+        await notify("failed", 0, 1)
         update_execution_status(exec_id, "failed", error=err_msg, logs=collected_logs)
         raise
 
@@ -544,6 +560,11 @@ async def run_scheduled_flow_task(flow_id: int) -> dict:
         created = await asyncio.to_thread(create_flow_execution, flow_id, "schedule")
     except FlowNotFound:
         return {"status": "skipped", "reason": "flow deleted"}
-    task = await run_flow_task.kiq(exec_id=created["execution_id"], definition=created["definition"])
+    task = await run_flow_task.kiq(
+        exec_id=created["execution_id"],
+        definition=created["definition"],
+        flow_id=flow_id,
+        flow_name=created["flow_name"],
+    )
     await asyncio.to_thread(set_execution_task_id, created["execution_id"], task.task_id)
     return {"status": "queued", "execution_id": created["execution_id"]}

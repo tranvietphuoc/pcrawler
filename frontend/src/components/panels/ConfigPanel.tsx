@@ -2,7 +2,7 @@ import type { NodeConfigMap, NodeType } from '../../types/flow'
 import { NODE_META } from '../../lib/defaults'
 import type { AppNode } from '../../lib/graph'
 import { TextInput, type PickFn } from './inputs'
-import { ExtractForm, FetchForm, FollowForm, PaginateForm, SaveForm, StartForm } from './NodeForms'
+import { ExtractForm, FetchForm, FollowForm, LlmExtractForm, PaginateForm, SaveForm, StartForm } from './NodeForms'
 
 interface ConfigPanelProps {
   node: AppNode
@@ -10,9 +10,15 @@ interface ConfigPanelProps {
   onLabelChange: (label: string | null) => void
   onDelete: () => void
   pick: PickFn
+  llmEnabled: boolean | null
 }
 
-function NodeForm({ node, onConfigChange, pick }: Pick<ConfigPanelProps, 'node' | 'onConfigChange' | 'pick'>) {
+function NodeForm({
+  node,
+  onConfigChange,
+  pick,
+  llmEnabled,
+}: Pick<ConfigPanelProps, 'node' | 'onConfigChange' | 'pick' | 'llmEnabled'>) {
   switch (node.type) {
     case 'start':
       return <StartForm config={node.data.config} onChange={onConfigChange} pick={pick} />
@@ -22,6 +28,10 @@ function NodeForm({ node, onConfigChange, pick }: Pick<ConfigPanelProps, 'node' 
       return <PaginateForm config={node.data.config} onChange={onConfigChange} pick={pick} />
     case 'extract':
       return <ExtractForm config={node.data.config} onChange={onConfigChange} pick={pick} />
+    case 'llm_extract':
+      return (
+        <LlmExtractForm config={node.data.config} onChange={onConfigChange} pick={pick} llmEnabled={llmEnabled} />
+      )
     case 'follow':
       return <FollowForm config={node.data.config} onChange={onConfigChange} pick={pick} />
     case 'save':
@@ -29,7 +39,7 @@ function NodeForm({ node, onConfigChange, pick }: Pick<ConfigPanelProps, 'node' 
   }
 }
 
-export function ConfigPanel({ node, onConfigChange, onLabelChange, onDelete, pick }: ConfigPanelProps) {
+export function ConfigPanel({ node, onConfigChange, onLabelChange, onDelete, pick, llmEnabled }: ConfigPanelProps) {
   const meta = NODE_META[node.type]
   return (
     <div className="panel-body">
@@ -40,7 +50,7 @@ export function ConfigPanel({ node, onConfigChange, onLabelChange, onDelete, pic
         </button>
       </div>
       <TextInput label="Nhãn" value={node.data.label} nullable onChange={onLabelChange} />
-      <NodeForm node={node} onConfigChange={onConfigChange} pick={pick} />
+      <NodeForm node={node} onConfigChange={onConfigChange} pick={pick} llmEnabled={llmEnabled} />
     </div>
   )
 }

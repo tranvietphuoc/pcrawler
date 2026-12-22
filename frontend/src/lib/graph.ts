@@ -101,6 +101,10 @@ export function summarize(type: NodeType, config: NodeConfigMap[NodeType]): stri
       const scope = c.item_selector ? `mỗi "${c.item_selector}"` : 'mỗi trang'
       return `${c.fields.length} field, ${scope}`
     }
+    case 'llm_extract': {
+      const c = config as NodeConfigMap['llm_extract']
+      return `${c.fields.length} field${c.multiple ? ', nhiều bản ghi' : ''}`
+    }
     case 'follow': {
       const c = config as NodeConfigMap['follow']
       return c.url_field ? `field: ${c.url_field}` : `link: ${c.link_selector ?? ''}`
