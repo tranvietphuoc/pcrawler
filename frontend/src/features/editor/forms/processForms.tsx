@@ -102,7 +102,7 @@ function TransformOpEditor({ op, onChange }: { op: TransformOp; onChange: (op: T
         />
       )}
       {(op.op === 'apply' || op.op === 'set') && (
-        <Field label="Transform">
+        <Field label="Transform" group>
           <TransformsEditor transforms={op.transforms} onChange={(transforms) => onChange({ ...op, transforms })} />
         </Field>
       )}

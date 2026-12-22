@@ -172,7 +172,7 @@ export function SaveForm({ config, onChange, ctx }: FormProps<SaveConfig>) {
           onChange={(schema_mode) => onChange({ ...config, schema_mode })}
         />
         {typed && config.columns.length === 0 && <Callout tone="warning">Chế độ này cần khai báo ít nhất một cột.</Callout>}
-        <Field label="Cột" hint={typed ? undefined : 'Không bắt buộc ở chế độ Tự động; khai báo để cố định kiểu dữ liệu cho các cột quan trọng.'}>
+        <Field label="Cột" group hint={typed ? undefined : 'Không bắt buộc ở chế độ Tự động; khai báo để cố định kiểu dữ liệu cho các cột quan trọng.'}>
           <SchemaEditor columns={config.columns} records={ctx.previewRecords} onChange={(columns) => onChange({ ...config, columns })} />
         </Field>
       </Section>

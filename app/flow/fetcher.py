@@ -47,6 +47,8 @@ def is_retryable(exc: Exception) -> bool:
 
     if isinstance(exc, (BlockedURLError, PermissionError)):
         return False
+    if isinstance(exc, BrowserHTTPError):
+        return exc.status == 429 or exc.status >= 500
     if isinstance(exc, httpx.HTTPStatusError):
         code = exc.response.status_code
         return code == 429 or code >= 500
@@ -56,8 +58,15 @@ def is_retryable(exc: Exception) -> bool:
     return type(exc).__name__ in ("TimeoutError", "Error") and "playwright" in type(exc).__module__
 
 
-# Below this much visible text a static response is treated as a JS shell
+# A static response is treated as a JS shell (and re-fetched with the browser)
+# only if it has scripts and less than this much visible text.
 AUTO_RENDER_MIN_TEXT = 200
+
+
+class BrowserHTTPError(RuntimeError):
+    def __init__(self, status: int, url: str):
+        super().__init__(f"HTTP {status} for {url}")
+        self.status = status
 
 
 @dataclass
@@ -277,6 +286,10 @@ class EngineFetcher:
         try:
             response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             await _check_redirect_chain(response)
+            if response is not None and response.status >= 400:
+                # Same contract as the static fetcher: error pages are failures
+                # (retryable for 429/5xx), never extracted as data.
+                raise BrowserHTTPError(response.status, response.url)
             if config.wait_for:
                 await page.wait_for_selector(config.wait_for, timeout=timeout_ms)
             if config.wait_after_ms:
@@ -306,6 +319,7 @@ class EngineFetcher:
         if (
             config.render == "auto"
             and parse_json_payload(result.html) is None
+            and "<script" in result.html.lower()
             and visible_text_length(result.html) < AUTO_RENDER_MIN_TEXT
         ):
             logger.info(f"[Flow] {url} looks JS-rendered, retrying with browser")

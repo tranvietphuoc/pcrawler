@@ -21,6 +21,8 @@ x-python-base: &python-base
     - LLM_API_KEY=${LLM_API_KEY:-}
     - LLM_MODEL=${LLM_MODEL:-}
     - PCRAWLER_SECRET_KEY=${PCRAWLER_SECRET_KEY:-}
+    # Local development/testing only: lets flows fetch private addresses
+    - FLOW_ALLOW_PRIVATE_URLS=${FLOW_ALLOW_PRIVATE_URLS:-false}
   # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
   env_file:
     - path: .env

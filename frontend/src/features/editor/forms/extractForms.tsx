@@ -74,7 +74,7 @@ function FieldEditor({ field, itemSelector, onChange, pick }: { field: FieldRule
         <Checkbox label="Nhiều giá trị" checked={field.multiple} onChange={(multiple) => onChange({ ...field, multiple })} />
         <Checkbox label="Bắt buộc (bỏ bản ghi nếu trống)" checked={field.required} onChange={(required) => onChange({ ...field, required })} />
       </div>
-      <Field label="Transform" hint="Áp dụng lần lượt lên giá trị">
+      <Field label="Transform" hint="Áp dụng lần lượt lên giá trị" group>
         <TransformsEditor transforms={field.transforms} onChange={(transforms) => onChange({ ...field, transforms })} />
       </Field>
     </>

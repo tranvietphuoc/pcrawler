@@ -187,7 +187,7 @@ function SessionForm({ value, onChange, secrets, pick }: { value: SessionConfig 
           </Section>
           <Section title="Đăng nhập bằng trình duyệt">
             <TextInput label="Login URL" value={value.login_url} nullable mono placeholder="https://site.com/login" onChange={(login_url) => onChange({ ...value, login_url })} />
-            <Field label="Thao tác đăng nhập">
+            <Field label="Thao tác đăng nhập" group>
               <ActionsEditor actions={value.actions} pick={pick} validateValue={rawSecretWarning} onChange={(actions) => onChange({ ...value, actions })} />
             </Field>
             <SelectorInput
@@ -268,7 +268,7 @@ function NotifyForm({ value, onChange }: { value: NotifyConfig | null; onChange:
             error={value.webhook_url && !validUrl ? 'Cần URL http(s)' : null}
             onChange={(webhook_url) => onChange({ ...value, webhook_url: webhook_url ?? '' })}
           />
-          <Field label="Gửi khi">
+          <Field label="Gửi khi" group>
             <div className="stack-xs">
               {NOTIFY_EVENTS.map((event) => (
                 <Checkbox

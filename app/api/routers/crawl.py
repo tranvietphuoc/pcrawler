@@ -419,6 +419,11 @@ async def get_crawl_status(execution_id: str):
             "created_at": execution.started_at.isoformat() if execution.started_at else None,
             "completed_at": execution.completed_at.isoformat() if execution.completed_at else None,
             "error": execution.error,
+            # Normalized to strings (old executions stored {message, metadata} dicts)
+            "logs": [
+                log if isinstance(log, str) else log.get("message", "")
+                for log in (execution.logs or [])
+            ],
         }
     finally:
         db.close()

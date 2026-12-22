@@ -339,3 +339,39 @@ def test_templates_endpoint(client):
     templates = client.get("/flows/templates").json()
     assert any(t["key"] == "books_toscrape" for t in templates)
     assert all(t["definition"]["nodes"] for t in templates)
+
+
+def test_auto_render_only_for_script_shells_and_browser_errors_retryable(monkeypatch):
+    from app.flow import fetcher as fm
+    from app.flow.schema import FetchConfig
+
+    calls = []
+
+    async def static(self, url, config):
+        calls.append("static")
+        return FetchResult(html=PAGES_FOR_AUTO[url], final_url=url)
+
+    async def browser(self, url, config):
+        calls.append("browser")
+        return FetchResult(html="<h1>rendered</h1>", final_url=url)
+
+    async def public(url):
+        return None
+
+    monkeypatch.setattr(fm.EngineFetcher, "fetch_static", static)
+    monkeypatch.setattr(fm.EngineFetcher, "fetch_browser", browser)
+    monkeypatch.setattr(fm, "ensure_public_url", public)
+    f = fm.EngineFetcher(polite=False)
+    cfg = FetchConfig(render="auto")
+    assert asyncio.run(f.fetch("https://t/short", cfg)).html == "<h1>Flaky OK</h1>"
+    assert asyncio.run(f.fetch("https://t/shell", cfg)).html == "<h1>rendered</h1>"
+    assert calls == ["static", "static", "browser"]
+
+    assert fm.is_retryable(fm.BrowserHTTPError(503, "u"))
+    assert not fm.is_retryable(fm.BrowserHTTPError(404, "u"))
+
+
+PAGES_FOR_AUTO = {
+    "https://t/short": "<h1>Flaky OK</h1>",
+    "https://t/shell": '<div id="root"></div><script src="/app.js"></script>',
+}

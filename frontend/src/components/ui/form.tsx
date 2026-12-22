@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Crosshair, Plus, Trash2 } from 'lucide-react'
 import { Button } from './Button'
 
@@ -10,14 +10,33 @@ interface FieldProps {
   error?: string | null
   children: ReactNode
   className?: string
+  /**
+   * Composite control (buttons, several inputs, list editors): render a labelled
+   * group instead of <label>. A <label> forwards clicks on its text to the first
+   * labelable descendant, e.g. clicking "Render" would select the first option.
+   */
+  group?: boolean
 }
 
-export function Field({ label, hint, error, children, className = '' }: FieldProps) {
+export function Field({ label, hint, error, children, className = '', group = false }: FieldProps) {
+  const labelId = useId()
+  const footer = error ? <span className="field-error">{error}</span> : hint ? <span className="field-hint">{hint}</span> : null
+  if (group) {
+    return (
+      <div className={`field ${className}`} role="group" aria-labelledby={labelId}>
+        <span className="field-label" id={labelId}>
+          {label}
+        </span>
+        {children}
+        {footer}
+      </div>
+    )
+  }
   return (
     <label className={`field ${className}`}>
       <span className="field-label">{label}</span>
       {children}
-      {error ? <span className="field-error">{error}</span> : hint ? <span className="field-hint">{hint}</span> : null}
+      {footer}
     </label>
   )
 }
@@ -200,7 +219,11 @@ export function Segmented<T extends string>({ label, value, options, onChange, f
       ))}
     </div>
   )
-  return label === undefined ? control : <Field label={label} hint={hint}>{control}</Field>
+  return label === undefined ? control : (
+    <Field label={label} hint={hint} group>
+      {control}
+    </Field>
+  )
 }
 
 interface SelectorInputProps {
@@ -307,7 +330,7 @@ export function KeyValueEditor({ label, value, onChange, keyPlaceholder = 'Tên'
     onChange(Object.fromEntries(next.filter(([k]) => k.trim() !== '')))
   }
   return (
-    <Field label={label} hint={hint}>
+    <Field label={label} hint={hint} group>
       <div className="kv">
         {pairs.map(([k, v], i) => (
           <div className="kv-row" key={i}>

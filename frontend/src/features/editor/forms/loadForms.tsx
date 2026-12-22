@@ -157,7 +157,7 @@ export function FetchForm({ config, onChange, ctx }: FormProps<FetchConfig>) {
             onChange({ ...config, capture_json_url_contains, render: capture_json_url_contains ? 'browser' : config.render })
           }
         />
-        <Field label="Thao tác sau khi tải" hint="Click, gõ, cuộn… theo thứ tự">
+        <Field label="Thao tác sau khi tải" hint="Click, gõ, cuộn… theo thứ tự" group>
           <ActionsEditor actions={config.actions} pick={ctx.pick} onChange={(actions) => onChange({ ...config, actions })} />
         </Field>
       </Section>
