@@ -6,7 +6,7 @@ from sqlalchemy import (
     Text,
     DateTime,
     JSON,
-    event,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -71,6 +71,7 @@ class RawPage(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     url = Column(String(500), nullable=False)
     execution_id = Column(String(100), nullable=False, index=True)
+    __table_args__ = (UniqueConstraint("execution_id", "url", name="uq_raw_pages_exec_url"),)
     storage_path = Column(String(500), nullable=False)
     status = Column(String(50), default="pending")  # pending, processed, failed
     error_message = Column(Text, nullable=True)
@@ -78,19 +79,26 @@ class RawPage(Base):
     processed_at = Column(DateTime, nullable=True)
 
 
+class CrawlerFlow(Base):
+    """User-defined crawler flow (graph of nodes) edited in the frontend"""
+
+    __tablename__ = "crawler_flows"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    definition = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # Database Setup
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/crawler_orchestrator.db")
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 
+# Shared with DataService so API/worker use a single pool (and SQLite pragmas)
+from app.database.data_service import get_engine  # noqa: E402
 
-# Enable WAL mode + busy_timeout for SQLite (better concurrency)
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragma(dbapi_conn, connection_record):
-    cursor = dbapi_conn.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA busy_timeout=30000")  # 30s wait instead of instant fail
-    cursor.execute("PRAGMA synchronous=NORMAL")  # Faster writes, still safe with WAL
-    cursor.close()
+engine = get_engine(DATABASE_URL)
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -99,6 +107,19 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 def init_db():
     # 1. Automatically create all core tables (Execution, CrawlQueue, BatchProgress) if not exists
     Base.metadata.create_all(bind=engine, checkfirst=True)
+    # create_all doesn't alter existing tables: add the dedup index for old DBs
+    from sqlalchemy import text
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_raw_pages_exec_url "
+                "ON raw_pages (execution_id, url)"
+            ))
+    except Exception as e:
+        print(f"[Init] Could not create raw_pages unique index (duplicates?): {e}")
+
+    seed_example_flows()
 
     # 2. Automatically load all YAML targets and create data tables
     try:
@@ -120,6 +141,33 @@ def init_db():
                 print(f"[Init] Failed to create dynamic table for target '{target}': {e}")
     except Exception as e:
         print(f"[Init] Error during dynamic tables initialization: {e}")
+
+
+def seed_example_flows():
+    """Insert example flows from config/flows/*.json when the flows table is empty."""
+    import glob
+    import json
+
+    from app.flow.schema import FlowUpsert
+
+    db = SessionLocal()
+    try:
+        if db.query(CrawlerFlow).count():
+            return
+        for path in sorted(glob.glob(os.path.join("config", "flows", "*.json"))):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    body = FlowUpsert.model_validate(json.load(f))
+                db.add(CrawlerFlow(
+                    name=body.name,
+                    description=body.description,
+                    definition=body.definition.model_dump(mode="json"),
+                ))
+            except Exception as e:
+                print(f"[Init] Skipping example flow {path}: {e}")
+        db.commit()
+    finally:
+        db.close()
 
 
 def get_db():

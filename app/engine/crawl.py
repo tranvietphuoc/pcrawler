@@ -30,11 +30,19 @@ import redis
 
 logger = logging.getLogger(__name__)
 
-# Redis client for caching
-REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/1")
+# Redis client for search-result caching. Kept in a separate DB from the task
+# broker (REDIS_URL, db 0) so cache keys never mix with queue/result keys.
+# Short socket timeouts: these are sync calls inside async code, so a dead
+# Redis must fail fast instead of freezing the worker event loop.
+REDIS_CACHE_URL = os.getenv("REDIS_CACHE_URL", "redis://redis:6379/1")
 try:
-    redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-    logger.info(f"[Cache] Redis connected: {REDIS_URL}")
+    redis_client = redis.from_url(
+        REDIS_CACHE_URL,
+        decode_responses=True,
+        socket_timeout=2,
+        socket_connect_timeout=2,
+    )
+    logger.info(f"[Cache] Redis cache configured: {REDIS_CACHE_URL}")
 except Exception as e:
     logger.warning(f"[Cache] Redis connection failed: {e}")
     redis_client = None

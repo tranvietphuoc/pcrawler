@@ -22,9 +22,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Core:**
 - **Python 3.12+** with `uv` package manager
 - **FastAPI** - REST API server
-- **Celery** - Async task queue (prefork pool, 4 workers)
-- **Redis** - Celery broker + result backend
-- **PostgreSQL** - Primary database (SQLAlchemy ORM)
+- **Taskiq** - Async task queue (`RedisStreamBroker`, ack after result saved → tasks redelivered if a worker dies)
+- **Redis** - db 0: broker stream + results (TTL 24h); db 1: search cache (`REDIS_CACHE_URL`)
+- **SQLite (WAL)** - Default database via `DATABASE_URL` (SQLAlchemy; Postgres also works)
 
 **Crawling:**
 - **Playwright** - Headless browser (with rate limiting)
@@ -38,7 +38,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Infrastructure:**
 - **Docker Compose** - All services containerized
-- **Flower** - Celery monitoring (http://localhost:5555)
+- Security: set `PCRAWLER_API_KEY` (clients send `X-API-Key`) and `CORS_ORIGINS`; auth is disabled if unset
 
 ---
 
@@ -48,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```
 N8N Workflow (Visual) ─┐
-                        ├─→ FastAPI (/n8n/crawl/dynamic) ─→ Celery Worker ─→ PostgreSQL
+                        ├─→ FastAPI (/crawl/dynamic) ─→ Taskiq Worker ─→ SQLite
 Direct API Call ───────┘    (app.api)                        (app.worker)
 ```
 
@@ -56,11 +56,27 @@ Direct API Call ───────┘    (app.api)                        (ap
 
 **1. API Layer** (`app/api/`)
 - `main.py` - FastAPI app với CORS, Prometheus metrics
-- `routers/n8n.py` - N8N integration endpoints (`/n8n/crawl/dynamic`, `/n8n/status/{id}`, `/n8n/results/{id}`)
-- `routers/data.py` - Data management endpoints (`/tables`, `/tables/{name}/data`)
+- `routers/crawl.py` - Crawl endpoints (`/crawl/dynamic`, `/crawl/yaml`, `/crawl/extract`, `/crawl/status/{id}`, `/crawl/results/{id}`, `/crawl/crawl/batch-auto`)
+- `routers/data.py` - Data management endpoints (`/data/tables`, `/data/tables/{name}/data`)
+- `security.py` - `X-API-Key` dependency applied to all routers
+
+**Reliability invariants (don't break):**
+- Table/column names must match `IDENTIFIER_PATTERN` (they're interpolated into SQL); invalid data keys are dropped
+- Tasks must stay idempotent/resumable: broker may redeliver after `TASKIQ_IDLE_TIMEOUT_MS` (default 2h). Stage 1 skips URLs already in `raw_pages`; Stage 2 marks pages processed only after the DB write succeeds
+- `BATCH_STALE_MINUTES` (default 150) must exceed the redelivery timeout
+- `batch-auto` claims rows with one atomic UPDATE; queue counters are updated only via `_update_queue_tables` (idempotent)
+
+**Flow engine** (`app/flow/`) — user-configurable crawlers (the main direction going forward)
+- `schema.py` - Source of truth for the flow graph: node types `start → fetch → paginate → extract → follow → fetch … → save`, `ALLOWED_EDGES`, validation (one start, DAG, identifiers). Mirrored in `frontend/src/types/flow.ts` — change both together
+- `engine.py` - `FlowEngine`: concurrent work queue of (node_id, item). Pagination loops back into the producing fetch node (visited-set stops cycles); preview mode caps via `PreviewLimits`
+- `extract.py` - lxml field extraction (css/xpath/regex/emails/phones) + transforms
+- `fetcher.py` - `EngineFetcher` (static httpx / Playwright with actions / auto fallback). Tests inject a fake `Fetcher`
+- API: `app/api/routers/flows.py` (`/flows` CRUD, `/flows/preview`, `/flows/render`, `/flows/{id}/run`); task `run_flow_task` in `app/worker.py` runs a definition snapshot
+- Example flows in `config/flows/*.json` are seeded when the table is empty
+- Tests: `uv run pytest tests/test_flow_engine.py tests/test_flow_api.py`
 
 **2. Worker Layer** (`app/worker.py`)
-- Celery tasks: `run_dynamic_batch_crawl_task`, `run_batch_crawl_task`, `run_list_crawl_task`
+- Taskiq tasks: `run_dynamic_batch_crawl_task`, `run_batch_crawl_task`, `run_list_crawl_task`
 - Batch processing: Split URLs into batches (default 10 URLs/batch)
 - Rate limiting: Exponential backoff per domain
 - **CRITICAL**: Always pass `table_name` parameter to `crawl_url()` to avoid UUID table creation
@@ -80,17 +96,17 @@ Direct API Call ───────┘    (app.api)                        (ap
 
 ### Data Flow for Dynamic Crawl
 
-1. **N8N calls** → `POST /n8n/crawl/dynamic` with `{table_name, schema_def, url_pattern, ids, selectors}`
+1. **N8N calls** → `POST /crawl/dynamic` with `{table_name, schema_def, url_pattern, ids, selectors}`
 2. **API creates execution** → Saves to `executions` table with status="queued"
-3. **Celery task dispatched** → `run_dynamic_batch_crawl_task.delay(execution_id, crawl_config)`
+3. **Taskiq task dispatched** → `run_dynamic_batch_crawl_task.kiq(execution_id, crawl_config)`
 4. **Worker processes batches**:
    - Split URLs into batches (batch_size=10)
    - For each URL: `fetch_page()` → `extract()` → `save_to_db()`
    - Rate limiting between requests (1-34s delay)
    - Update execution logs with progress
 5. **Data saved** → Dynamic table created based on `schema_def`, data inserted
-6. **N8N polls status** → `GET /n8n/status/{execution_id}` until status="completed"
-7. **N8N fetches results** → `GET /n8n/results/{execution_id}` or `GET /tables/{table_name}/data`
+6. **N8N polls status** → `GET /crawl/status/{execution_id}` until status="completed"
+7. **N8N fetches results** → `GET /crawl/results/{execution_id}` or `GET /data/tables/{table_name}/data`
 
 ---
 
@@ -127,7 +143,7 @@ docker restart pcrawler-api
 
 ```bash
 # Test dynamic crawl API
-curl -X POST http://localhost:8000/n8n/crawl/dynamic \
+curl -X POST http://localhost:8000/crawl/dynamic \
   -H "Content-Type: application/json" \
   -d '{
     "table_name": "test",
@@ -137,7 +153,7 @@ curl -X POST http://localhost:8000/n8n/crawl/dynamic \
   }'
 
 # Check execution status
-curl http://localhost:8000/n8n/status/{execution_id}
+curl http://localhost:8000/crawl/status/{execution_id}
 
 # Get results
 curl http://localhost:8000/tables/test/data?limit=10
@@ -161,11 +177,9 @@ SELECT * FROM test LIMIT 10;           # Data from 'test' table
 # View active tasks
 docker logs pcrawler-worker --tail 50 | grep "Crawling"
 
-# Check Celery status
-docker exec pcrawler-worker celery -A app.tasks.celery_app status
-
-# Inspect task
-docker exec pcrawler-worker celery -A app.tasks.celery_app inspect active
+# Inspect the task stream (pending = delivered but not yet acked)
+docker exec pcrawler-redis redis-cli XINFO GROUPS pcrawler
+docker exec pcrawler-redis redis-cli XPENDING pcrawler pcrawler-workers
 
 # Restart worker (kills stuck tasks)
 docker restart pcrawler-worker
@@ -270,8 +284,8 @@ async def fetch_page(url: str, timeout: int = 60000):  # 60s default
 **Flow**:
 1. Read IDs from file (`/home/node/.n8n-files/zalo_oa_ids.txt`)
 2. Parse IDs (limit to 100 for testing)
-3. Call `/n8n/crawl/dynamic` with selectors
-4. Poll `/n8n/status/{id}` every 10s
+3. Call `/crawl/dynamic` with selectors
+4. Poll `/crawl/status/{id}` every 10s
 5. When complete, fetch results from `/tables/{name}/data`
 
 ---

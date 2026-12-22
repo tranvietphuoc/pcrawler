@@ -9,9 +9,12 @@ services:
       - ./data:/app/data:z
     environment:
       - REDIS_URL=redis://redis:6379/0
+      - REDIS_CACHE_URL=redis://redis:6379/1
       - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
-      - C_FORCE_ROOT=true
-      - PREFECT_API_URL=http://prefect:4200/api
+      - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - TASKIQ_IDLE_TIMEOUT_MS=${TASKIQ_IDLE_TIMEOUT_MS:-7200000}
+      - BATCH_STALE_MINUTES=${BATCH_STALE_MINUTES:-150}
     networks:
       - pcrawler-network
 
@@ -32,7 +35,8 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   worker:
     <<: *python-base
@@ -44,16 +48,36 @@ services:
         "worker",
         "app.tasks.broker:broker",
         "app.worker",
+        "--workers",
+        "${TASKIQ_WORKERS:-2}",
+        "--wait-tasks-timeout",
+        "60",
       ]
+    # Let in-flight tasks finish (or be left un-acked for redelivery) on stop
+    stop_grace_period: 90s
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   redis:
     image: redis:7-alpine
     container_name: pcrawler-redis
     restart: unless-stopped
+    # AOF so queued tasks survive a Redis restart; noeviction because evicting
+    # queue/stream keys under memory pressure silently drops tasks.
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    # Bound to localhost only: Redis has no auth here
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -64,25 +88,8 @@ services:
       timeout: 3s
       retries: 5
 
-  prefect:
-    image: prefecthq/prefect:3-latest
-    container_name: pcrawler-prefect
-    restart: unless-stopped
-    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
-    ports:
-      - "4200:4200"
-    environment:
-      - PREFECT_API_URL=http://localhost:4200/api
-      - PREFECT_SERVER_API_HOST=0.0.0.0
-      - PREFECT_SERVER_API_PORT=4200
-    volumes:
-      - prefect_data:/root/.prefect
-    networks:
-      - pcrawler-network
-
 volumes:
   redis_data:
-  prefect_data:
 
 networks:
   pcrawler-network:

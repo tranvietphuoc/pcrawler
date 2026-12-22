@@ -1,8 +1,14 @@
 # app/api/main.py
-from fastapi import FastAPI
+import os
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routers import data, crawl
+from app.api.routers import data, crawl, flows
+from app.api.security import require_api_key
 from app.tasks.broker import broker
+
+# Comma-separated list, e.g. "http://localhost:5678,https://n8n.example.com"
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 
 app = FastAPI(
     title="PCrawler API",
@@ -30,8 +36,8 @@ async def shutdown_event():
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins for development
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
@@ -49,8 +55,10 @@ except ImportError:
     logging.warning("prometheus_client not installed, /metrics endpoint disabled")
 
 # Include routers
-app.include_router(data.router, prefix="/data", tags=["data"])
-app.include_router(crawl.router, prefix="/crawl", tags=["crawl"])
+protected = [Depends(require_api_key)]
+app.include_router(data.router, prefix="/data", tags=["data"], dependencies=protected)
+app.include_router(crawl.router, prefix="/crawl", tags=["crawl"], dependencies=protected)
+app.include_router(flows.router, prefix="/flows", tags=["flows"], dependencies=protected)
 
 
 @app.get("/health")

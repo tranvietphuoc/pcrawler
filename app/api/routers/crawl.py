@@ -1,33 +1,36 @@
 # app/api/routers/crawl.py
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Optional
 import uuid
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 from sqlalchemy import text
 
 from app.engine.yaml_parser import YAMLConfigParser
-from app.database.data_service import DataService
+from app.database.data_service import DataService, IDENTIFIER_PATTERN
 from app.database.models import Execution, SessionLocal, DATABASE_URL
-from app.worker import run_dynamic_batch_crawl_task
+from app.worker import run_dynamic_batch_crawl_task, _update_queue_tables
 from app.engine.utils.proxy_manager import proxy_manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+ALLOWED_ID_FILE_EXTENSIONS = (".txt", ".csv")
+BATCH_STALE_MINUTES = int(os.getenv("BATCH_STALE_MINUTES", "150"))
 data_service = DataService(DATABASE_URL)
 yaml_parser = YAMLConfigParser()
 
 
 class SchemaField(BaseModel):
-    name: str
+    name: str = Field(pattern=IDENTIFIER_PATTERN)
     type: str = "String"
 
 
 class DynamicCrawlRequest(BaseModel):
-    table_name: str
+    table_name: str = Field(pattern=IDENTIFIER_PATTERN)
     schema_def: Optional[List[SchemaField]] = None
     url_pattern: str  # Pattern with {id} placeholder
     ids: List[str]  # List of IDs to crawl
@@ -79,7 +82,7 @@ class YAMLCrawlRequest(BaseModel):
 
 
 class BatchAutoRequest(BaseModel):
-    table_name: str = "crawled_data"
+    table_name: str = Field("crawled_data", pattern=IDENTIFIER_PATTERN)
     batch_size: int = 200
     url_pattern: str = "https://example.com/{id}"
     selectors: Optional[Dict[str, Any]] = None
@@ -319,7 +322,7 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
 class ExtractRequest(BaseModel):
     """Trigger extraction on already-downloaded raw HTML pages."""
     execution_id: str  # ID of the previous download execution
-    table_name: str = "crawled_data"
+    table_name: str = Field("crawled_data", pattern=IDENTIFIER_PATTERN)
     selectors: Optional[Dict[str, Any]] = None
     extraction_strategy: str = "lxml"
     enrich_website: bool = False
@@ -477,7 +480,11 @@ async def load_ids_from_file(
     base_dir = "./data"
     file_path = os.path.join(base_dir, file_name)
 
-    if ".." in file_name or "/" in file_name:
+    if (
+        ".." in file_name
+        or "/" in file_name
+        or not file_name.endswith(ALLOWED_ID_FILE_EXTENSIONS)
+    ):
         raise HTTPException(
             status_code=400,
             detail="Invalid file name. Use simple filename only (no paths)",
@@ -563,7 +570,13 @@ async def reload_proxies(request: dict = None):
     if request and request.get("proxies"):
         proxy_manager.load_from_list(request["proxies"])
     elif request and request.get("file"):
-        proxy_manager.load_from_file(request["file"])
+        file_name = request["file"]
+        if os.path.basename(file_name) != file_name or file_name.startswith("."):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid file name. Use a simple filename inside ./data",
+            )
+        proxy_manager.load_from_file(os.path.join("./data", file_name))
     else:
         proxy_manager.load_from_env()
 
@@ -594,46 +607,61 @@ async def crawl_batch_auto(request: BatchAutoRequest):
 
     db = SessionLocal()
     try:
-        db.execute(
+        # Must exceed the broker redelivery window, or a slow-but-alive batch is
+        # handed out a second time.
+        stale_cutoff = datetime.utcnow() - timedelta(minutes=BATCH_STALE_MINUTES)
+        recovered = db.execute(
             text("""
             UPDATE crawl_queue
             SET status = 'pending',
                 execution_id = NULL,
-                started_at = NULL
+                started_at = NULL,
+                retry_count = retry_count + 1
             WHERE status = 'processing'
-              AND started_at < datetime('now', '-30 minutes')
-        """)
-        )
-        recovered = db.execute(text("SELECT changes()")).scalar()
-        if recovered and recovered > 0:
+              AND started_at < :cutoff
+        """),
+            {"cutoff": stale_cutoff},
+        ).rowcount
+        if recovered:
             logger.warning(
                 f"[batch-auto] Recovered {recovered} stuck items back to pending"
             )
         db.commit()
 
-        processing_count = db.execute(
-            text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'processing'")
-        ).scalar()
-        if processing_count and processing_count > 0:
-            return {
-                "status": "processing",
-                "message": f"A batch is still running ({processing_count} items processing). Skipping.",
-                "processing_count": processing_count,
-            }
+        execution_id = str(uuid.uuid4())
 
-        result = db.execute(
+        # Claim atomically in one statement: concurrent callers (N8N retries,
+        # overlapping cron) can't both grab the same rows or start two batches.
+        claimed = db.execute(
             text("""
-            SELECT zalo_oa_id, batch_number, id
-            FROM crawl_queue
-            WHERE status = 'pending'
-            ORDER BY batch_number, id
-            LIMIT :batch_size
+            UPDATE crawl_queue
+            SET status = 'processing',
+                execution_id = :exec_id,
+                started_at = CURRENT_TIMESTAMP
+            WHERE id IN (
+                SELECT id FROM crawl_queue
+                WHERE status = 'pending'
+                ORDER BY batch_number, id
+                LIMIT :batch_size
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM crawl_queue WHERE status = 'processing'
+            )
         """),
-            {"batch_size": batch_size},
-        )
-        rows = result.fetchall()
+            {"exec_id": execution_id, "batch_size": batch_size},
+        ).rowcount
+        db.commit()
 
-        if not rows:
+        if not claimed:
+            processing_count = db.execute(
+                text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'processing'")
+            ).scalar()
+            if processing_count:
+                return {
+                    "status": "processing",
+                    "message": f"A batch is still running ({processing_count} items processing). Skipping.",
+                    "processing_count": processing_count,
+                }
             return {
                 "status": "completed",
                 "message": "All batches have been processed",
@@ -642,26 +670,17 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                 "failed": db.execute(text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'failed'")).scalar(),
             }
 
+        rows = db.execute(
+            text("""
+            SELECT zalo_oa_id, batch_number
+            FROM crawl_queue
+            WHERE execution_id = :exec_id
+            ORDER BY batch_number, id
+        """),
+            {"exec_id": execution_id},
+        ).fetchall()
         ids = [row[0] for row in rows]
         batch_number = rows[0][1]
-        queue_ids = [row[2] for row in rows]
-
-        execution_id = str(uuid.uuid4())
-
-        placeholders = ", ".join([f":id_{i}" for i in range(len(queue_ids))])
-        params = {f"id_{i}": queue_id for i, queue_id in enumerate(queue_ids)}
-        params["exec_id"] = execution_id
-
-        db.execute(
-            text(f"""
-            UPDATE crawl_queue
-            SET status = 'processing',
-                execution_id = :exec_id,
-                started_at = CURRENT_TIMESTAMP
-            WHERE id IN ({placeholders})
-        """),
-            params,
-        )
 
         db.execute(
             text("""
@@ -733,19 +752,35 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                     "metadata": {"batch_number": batch_number},
                 }
             ],
-            started_at=datetime.now(),
+            started_at=datetime.utcnow(),
         )
         db.add(execution)
         db.commit()
 
-        task = await run_dynamic_batch_crawl_task.kiq(
-            exec_id=execution_id,
-            urls=urls,
-            ids=ids,
-            crawl_config=crawl_config,
-            batch_size=batch_size,
-            max_concurrent=max_concurrent,
-        )
+        try:
+            task = await run_dynamic_batch_crawl_task.kiq(
+                exec_id=execution_id,
+                urls=urls,
+                ids=ids,
+                crawl_config=crawl_config,
+                batch_size=batch_size,
+                max_concurrent=max_concurrent,
+            )
+        except Exception as e:
+            # Release the claim, otherwise the queue is blocked until stale recovery
+            db.rollback()
+            db.execute(
+                text("""
+                UPDATE crawl_queue
+                SET status = 'pending', execution_id = NULL, started_at = NULL
+                WHERE execution_id = :exec_id
+            """),
+                {"exec_id": execution_id},
+            )
+            execution.status = "failed"
+            execution.error = f"Failed to queue task: {e}"
+            db.commit()
+            raise
 
         progress = db.execute(
             text("""
@@ -799,33 +834,16 @@ async def crawl_batch_auto(request: BatchAutoRequest):
 
 
 @router.post("/update-queue-status/{execution_id}")
-async def update_queue_status(execution_id: str, table_name: str = "crawled_data"):
+def update_queue_status(execution_id: str, table_name: str = "crawled_data"):
     """
     Update queue status after batch completion
     """
+    # Idempotent: the worker already does this on completion, so a second call
+    # (e.g. from N8N) must not count the batch twice.
+    _update_queue_tables(execution_id, table_name, success=True)
+
     db = SessionLocal()
     try:
-        db.execute(
-            text("""
-            UPDATE crawl_queue
-            SET status = 'completed',
-                completed_at = CURRENT_TIMESTAMP
-            WHERE execution_id = :exec_id
-        """),
-            {"exec_id": execution_id},
-        )
-
-        db.execute(
-            text("""
-            UPDATE batch_progress
-            SET completed_batches = completed_batches + 1,
-                last_updated = CURRENT_TIMESTAMP
-            WHERE table_name = :table_name
-        """),
-            {"table_name": table_name},
-        )
-        db.commit()
-
         progress = db.execute(
             text("""
             SELECT
