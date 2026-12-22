@@ -1,33 +1,33 @@
-services:
-  # Base configuration for all python services
-  x-python-base: &python-base
-    build:
-      context: .
-      target: ${DOCKER_TARGET:-development}
-    volumes:
-      - .:/app:z
-      - ./data:/app/data:z
-    environment:
-      - REDIS_URL=redis://redis:6379/0
-      - REDIS_CACHE_URL=redis://redis:6379/1
-      # Postgres: DATABASE_URL=postgresql+psycopg://pcrawler:${POSTGRES_PASSWORD}@postgres:5432/pcrawler
-      # and `docker compose --profile postgres up -d`
-      - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/crawler_orchestrator.db}
-      - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
-      - CORS_ORIGINS=${CORS_ORIGINS:-}
-      - TASKIQ_IDLE_TIMEOUT_MS=${TASKIQ_IDLE_TIMEOUT_MS:-7200000}
-      - BATCH_STALE_MINUTES=${BATCH_STALE_MINUTES:-150}
-      - SCHEDULE_TIMEZONE=${SCHEDULE_TIMEZONE:-Asia/Ho_Chi_Minh}
-      - LLM_BASE_URL=${LLM_BASE_URL:-}
-      - LLM_API_KEY=${LLM_API_KEY:-}
-      - LLM_MODEL=${LLM_MODEL:-}
-    # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
-    env_file:
-      - path: .env
-        required: false
-    networks:
-      - pcrawler-network
+# Base configuration for all python services
+x-python-base: &python-base
+  build:
+    context: .
+    target: ${DOCKER_TARGET:-development}
+  volumes:
+    - .:/app:z
+    - ./data:/app/data:z
+  environment:
+    - REDIS_URL=redis://redis:6379/0
+    - REDIS_CACHE_URL=redis://redis:6379/1
+    # Postgres: DATABASE_URL=postgresql+psycopg://pcrawler:${POSTGRES_PASSWORD}@postgres:5432/pcrawler
+    # and `docker compose --profile postgres up -d`
+    - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/crawler_orchestrator.db}
+    - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
+    - CORS_ORIGINS=${CORS_ORIGINS:-}
+    - TASKIQ_IDLE_TIMEOUT_MS=${TASKIQ_IDLE_TIMEOUT_MS:-7200000}
+    - BATCH_STALE_MINUTES=${BATCH_STALE_MINUTES:-150}
+    - SCHEDULE_TIMEZONE=${SCHEDULE_TIMEZONE:-Asia/Ho_Chi_Minh}
+    - LLM_BASE_URL=${LLM_BASE_URL:-}
+    - LLM_API_KEY=${LLM_API_KEY:-}
+    - LLM_MODEL=${LLM_MODEL:-}
+  # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
+  env_file:
+    - path: .env
+      required: false
+  networks:
+    - pcrawler-network
 
+services:
   api:
     <<: *python-base
     container_name: pcrawler-api
