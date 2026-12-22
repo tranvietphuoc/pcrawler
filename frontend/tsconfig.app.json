@@ -23,7 +23,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
-  // Legacy files superseded by src/features/* (pending deletion; not imported anywhere)
-  "exclude": ["src/components/panels", "src/components/nodes", "src/pages"]
+  "include": ["src"]
 }
