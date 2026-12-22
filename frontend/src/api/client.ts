@@ -5,6 +5,7 @@ import type {
   FlowDefinition,
   FlowRecord,
   FlowSummary,
+  FlowMeta,
   FlowUpsert,
   PreviewLimits,
   PreviewResult,
@@ -69,6 +70,7 @@ async function request<T>(method: string, path: string, body?: object): Promise<
 }
 
 export const api = {
+  meta: () => request<FlowMeta>('GET', '/flows/meta'),
   listFlows: () => request<FlowSummary[]>('GET', '/flows'),
   getFlow: (id: number) => request<FlowRecord>('GET', `/flows/${id}`),
   createFlow: (body: FlowUpsert) => request<FlowRecord>('POST', '/flows', body),

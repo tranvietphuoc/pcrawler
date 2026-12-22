@@ -21,6 +21,7 @@ import { ExecutionsPanel } from '../components/panels/ExecutionsPanel'
 import { PreviewDrawer } from '../components/panels/PreviewDrawer'
 import { SelectorPicker, type PickRequest } from '../components/panels/SelectorPicker'
 import { SettingsForm } from '../components/panels/SettingsForm'
+import type { ScheduleValue } from '../components/panels/ScheduleForm'
 import type { PickFn } from '../components/panels/inputs'
 import { DEFAULT_SETTINGS, NODE_META, defaultConfig } from '../lib/defaults'
 import { canConnect, firstStartUrl, fromCanvas, nextNodeId, toCanvas, type AppNode } from '../lib/graph'
@@ -40,6 +41,8 @@ function Editor({ flowId }: { flowId: number }) {
   const [settings, setSettings] = useState<FlowSettings>(DEFAULT_SETTINGS)
   const [name, setName] = useState('')
   const [description, setDescription] = useState<string | null>(null)
+  const [schedule, setSchedule] = useState<ScheduleValue>({ schedule: null, schedule_enabled: false })
+  const [timezone, setTimezone] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -65,7 +68,11 @@ function Editor({ flowId }: { flowId: number }) {
       setSettings(res.value.definition.settings)
       setName(res.value.name)
       setDescription(res.value.description)
+      setSchedule({ schedule: res.value.schedule, schedule_enabled: res.value.schedule_enabled })
       setLoaded(true)
+    })
+    void attempt(api.meta()).then((res) => {
+      if (res.ok) setTimezone(res.value.schedule_timezone)
     })
   }, [flowId, setNodes, setEdges])
 
@@ -112,7 +119,7 @@ function Editor({ flowId }: { flowId: number }) {
 
   const save = async () => {
     setBusy(true)
-    const res = await attempt(api.updateFlow(flowId, { name, description, definition: definition() }))
+    const res = await attempt(api.updateFlow(flowId, { name, description, definition: definition(), ...schedule }))
     setBusy(false)
     setNotice(res.ok ? { kind: 'ok', text: 'Đã lưu.' } : { kind: 'error', text: res.error })
     return res.ok
@@ -221,7 +228,13 @@ function Editor({ flowId }: { flowId: number }) {
                 onDelete={deleteSelected}
               />
             ) : (
-              <SettingsForm settings={settings} onChange={setSettings} />
+              <SettingsForm
+                settings={settings}
+                onChange={setSettings}
+                schedule={schedule}
+                timezone={timezone}
+                onScheduleChange={setSchedule}
+              />
             )}
           </aside>
         </div>

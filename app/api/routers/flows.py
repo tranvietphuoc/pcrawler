@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import uuid
 from datetime import datetime
 from typing import List
 
@@ -13,6 +12,13 @@ from app.database.models import CrawlerFlow, Execution, SessionLocal
 from app.flow.engine import FlowEngine
 from app.flow.extract import SelectorSyntaxError
 from app.flow.fetcher import EngineFetcher
+from app.flow.service import (
+    FlowNotFound,
+    create_flow_execution,
+    flow_workflow_id,
+    mark_execution_failed,
+    set_execution_task_id,
+)
 from app.flow.schema import FetchConfig, FlowDefinition, FlowUpsert, PreviewRequest, RenderRequest
 
 router = APIRouter()
@@ -30,6 +36,8 @@ def _summary(flow: CrawlerFlow) -> dict:
         "id": flow.id,
         "name": flow.name,
         "description": flow.description,
+        "schedule": flow.schedule,
+        "schedule_enabled": bool(flow.schedule_enabled),
         "updated_at": flow.updated_at.isoformat() if flow.updated_at else None,
     }
 
@@ -66,6 +74,8 @@ def create_flow(body: FlowUpsert):
             name=body.name,
             description=body.description,
             definition=body.definition.model_dump(mode="json"),
+            schedule=body.schedule,
+            schedule_enabled=body.schedule_enabled,
         )
         db.add(flow)
         db.commit()
@@ -77,6 +87,13 @@ def create_flow(body: FlowUpsert):
 def validate_flow(body: ValidateRequest):
     # Pydantic already validated the graph; reaching here means it's valid
     return {"ok": True}
+
+
+@router.get("/meta")
+def flows_meta():
+    from app.tasks.scheduler import SCHEDULE_TIMEZONE
+
+    return {"schedule_timezone": SCHEDULE_TIMEZONE}
 
 
 @router.get("/{flow_id}")
@@ -92,6 +109,8 @@ def update_flow(flow_id: int, body: FlowUpsert):
         flow.name = body.name
         flow.description = body.description
         flow.definition = body.definition.model_dump(mode="json")
+        flow.schedule = body.schedule
+        flow.schedule_enabled = body.schedule_enabled
         flow.updated_at = datetime.utcnow()
         db.commit()
         db.refresh(flow)
@@ -112,7 +131,7 @@ def list_flow_executions(flow_id: int):
         _get_or_404(db, flow_id)
         rows = (
             db.query(Execution)
-            .filter(Execution.workflow_id == f"flow:{flow_id}")
+            .filter(Execution.workflow_id == flow_workflow_id(flow_id))
             .order_by(Execution.started_at.desc())
             .limit(EXECUTION_HISTORY_LIMIT)
             .all()
@@ -171,52 +190,23 @@ async def render_page(body: RenderRequest):
     return {"html": result.html, "final_url": result.final_url}
 
 
-def _create_execution(flow_id: int) -> dict:
-    with SessionLocal() as db:
-        flow = _get_or_404(db, flow_id)
-        # Re-validate: stored definitions may predate schema changes
-        try:
-            definition = FlowDefinition.model_validate(flow.definition).model_dump(mode="json")
-        except ValidationError as e:
-            raise HTTPException(status_code=422, detail=e.errors(include_url=False))
-        execution = Execution(
-            id=str(uuid.uuid4()),
-            workflow_id=f"flow:{flow_id}",
-            status="queued",
-            logs=[f"Queued flow '{flow.name}'"],
-        )
-        db.add(execution)
-        db.commit()
-        return {"execution_id": execution.id, "definition": definition}
-
-
-def _mark_failed(execution_id: str, error: str) -> None:
-    with SessionLocal() as db:
-        execution = db.get(Execution, execution_id)
-        if execution:
-            execution.status = "failed"
-            execution.error = error
-            db.commit()
-
-
 @router.post("/{flow_id}/run")
 async def run_flow(flow_id: int):
     from app.worker import run_flow_task
 
-    created = await asyncio.to_thread(_create_execution, flow_id)
+    try:
+        created = await asyncio.to_thread(create_flow_execution, flow_id, "manual")
+    except FlowNotFound:
+        raise HTTPException(status_code=404, detail=f"Flow {flow_id} not found")
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=e.errors(include_url=False))
+
     execution_id = created["execution_id"]
     try:
         task = await run_flow_task.kiq(exec_id=execution_id, definition=created["definition"])
     except Exception as e:
-        await asyncio.to_thread(_mark_failed, execution_id, f"Failed to queue task: {e}")
+        await asyncio.to_thread(mark_execution_failed, execution_id, f"Failed to queue task: {e}")
         raise HTTPException(status_code=503, detail=f"Failed to queue task: {e}")
 
-    def _set_task_id():
-        with SessionLocal() as db:
-            execution = db.get(Execution, execution_id)
-            if execution:
-                execution.task_id = task.task_id
-                db.commit()
-
-    await asyncio.to_thread(_set_task_id)
+    await asyncio.to_thread(set_execution_task_id, execution_id, task.task_id)
     return {"execution_id": execution_id, "status": "queued"}

@@ -38,7 +38,7 @@ export interface Transform {
   value: string | null
 }
 
-export type FieldKind = 'css' | 'xpath' | 'regex' | 'emails' | 'phones'
+export type FieldKind = 'css' | 'xpath' | 'regex' | 'emails' | 'phones' | 'json'
 
 export interface FieldRule {
   name: string
@@ -66,6 +66,8 @@ export interface FetchConfig {
   actions: BrowserAction[]
   respect_robots: boolean
   use_proxy: boolean
+  // browser only: capture JSON responses whose URL contains this substring
+  capture_json_url_contains: string | null
 }
 
 export type PaginateMode = 'next_selector' | 'url_template'
@@ -80,6 +82,8 @@ export interface PaginateConfig {
 
 export interface ExtractConfig {
   item_selector: string | null
+  // JSON path when the page payload is JSON, e.g. data.items[*]
+  item_path: string | null
   fields: FieldRule[]
 }
 
@@ -156,6 +160,8 @@ export interface FlowSummary {
   name: string
   description: string | null
   updated_at: string
+  schedule: string | null
+  schedule_enabled: boolean
 }
 
 export interface FlowRecord extends FlowSummary {
@@ -167,6 +173,12 @@ export interface FlowUpsert {
   name: string
   description: string | null
   definition: FlowDefinition
+  schedule: string | null
+  schedule_enabled: boolean
+}
+
+export interface FlowMeta {
+  schedule_timezone: string
 }
 
 export interface PreviewLimits {
@@ -176,7 +188,8 @@ export interface PreviewLimits {
   max_records: number
 }
 
-export type CellValue = string | number | boolean | null | string[]
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+export type CellValue = JsonValue
 export type DataRow = Record<string, CellValue>
 
 export interface NodeStat {

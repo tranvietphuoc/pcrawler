@@ -19,6 +19,7 @@ export function defaultConfig<T extends NodeType>(type: T): NodeConfigMap[T] {
       actions: [],
       respect_robots: true,
       use_proxy: false,
+      capture_json_url_contains: null,
     },
     paginate: {
       mode: 'next_selector',
@@ -27,7 +28,7 @@ export function defaultConfig<T extends NodeType>(type: T): NodeConfigMap[T] {
       start_page: 2,
       max_pages: 5,
     },
-    extract: { item_selector: null, fields: [defaultField('title')] },
+    extract: { item_selector: null, item_path: null, fields: [defaultField('title')] },
     follow: { url_field: 'url', link_selector: null, max_links: null },
     save: { table_name: 'crawled_data', unique_key: 'source_url' },
   }

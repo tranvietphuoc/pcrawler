@@ -90,9 +90,10 @@ interface SelectProps<T extends string> {
   value: T
   options: readonly T[]
   onChange: (value: T) => void
+  format?: (value: T) => string
 }
 
-export function Select<T extends string>({ label, value, options, onChange }: SelectProps<T>) {
+export function Select<T extends string>({ label, value, options, onChange, format }: SelectProps<T>) {
   return (
     <Labeled label={label}>
       <select
@@ -104,7 +105,7 @@ export function Select<T extends string>({ label, value, options, onChange }: Se
       >
         {options.map((o) => (
           <option key={o} value={o}>
-            {o}
+            {format ? format(o) : o}
           </option>
         ))}
       </select>

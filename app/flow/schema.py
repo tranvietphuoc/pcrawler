@@ -67,8 +67,9 @@ class Transform(BaseModel):
 
 class FieldRule(BaseModel):
     name: str = Field(pattern=IDENTIFIER_PATTERN)
-    kind: Literal["css", "xpath", "regex", "emails", "phones"] = "css"
-    # css/xpath: selector; regex: pattern applied to page text; emails/phones: unused
+    kind: Literal["css", "xpath", "regex", "emails", "phones", "json"] = "css"
+    # css/xpath: selector; regex: pattern applied to page text; emails/phones: unused;
+    # json: path relative to the JSON item, e.g. "price.amount", "tags[*].name"
     selector: str = ""
     # None/"text" = text content, "html" = inner HTML, otherwise attribute name
     attr: Optional[str] = None
@@ -78,7 +79,7 @@ class FieldRule(BaseModel):
 
     @model_validator(mode="after")
     def _needs_selector(self):
-        if self.kind in ("css", "xpath", "regex") and not self.selector:
+        if self.kind in ("css", "xpath", "regex", "json") and not self.selector:
             raise ValueError(f"field '{self.name}' ({self.kind}) requires a selector")
         return self
 
@@ -109,6 +110,9 @@ class FetchConfig(BaseModel):
     actions: List[BrowserAction] = Field(default_factory=list)
     respect_robots: bool = True
     use_proxy: bool = False
+    # Browser only: capture JSON (XHR/fetch) responses whose URL contains this;
+    # the page payload then becomes a JSON array of the captured bodies.
+    capture_json_url_contains: Optional[str] = None
 
 
 class PaginateConfig(BaseModel):
@@ -131,6 +135,7 @@ class PaginateConfig(BaseModel):
 
 class ExtractConfig(BaseModel):
     item_selector: Optional[str] = None  # one record per match; None = one per page
+    item_path: Optional[str] = None  # same, for JSON payloads, e.g. "data.items[*]"
     fields: List[FieldRule] = Field(min_length=1)
 
 
@@ -272,6 +277,63 @@ class FlowUpsert(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: Optional[str] = None
     definition: FlowDefinition
+    schedule: Optional[str] = None  # 5-field cron, evaluated in SCHEDULE_TIMEZONE
+    schedule_enabled: bool = False
+
+    @model_validator(mode="after")
+    def _valid_cron(self):
+        if self.schedule is not None:
+            self.schedule = self.schedule.strip() or None
+        if self.schedule:
+            validate_cron(self.schedule)
+        if self.schedule_enabled and not self.schedule:
+            raise ValueError("schedule_enabled requires a cron schedule")
+        return self
+
+
+_CRON_RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
+_CRON_NAMES = [
+    {},
+    {},
+    {},
+    {m: i + 1 for i, m in enumerate(
+        "jan feb mar apr may jun jul aug sep oct nov dec".split())},
+    {d: i for i, d in enumerate("sun mon tue wed thu fri sat".split())},
+]
+
+
+def _cron_value(token: str, idx: int) -> int:
+    token = token.lower()
+    if token in _CRON_NAMES[idx]:
+        return _CRON_NAMES[idx][token]
+    if not token.isdigit():
+        raise ValueError(f"{token!r} is not a number")
+    value = int(token)
+    lo, hi = _CRON_RANGES[idx]
+    if not lo <= value <= hi:
+        raise ValueError(f"{value} out of range {lo}-{hi}")
+    return value
+
+
+def validate_cron(expr: str) -> None:
+    """Strict 5-field cron check (pycron silently accepts garbage)."""
+    fields = expr.split()
+    if len(fields) != 5:
+        raise ValueError("schedule must be a 5-field cron expression, e.g. '0 2 * * *'")
+    try:
+        for idx, field in enumerate(fields):
+            for part in field.split(","):
+                base, _, step = part.partition("/")
+                if step and (not step.isdigit() or int(step) == 0):
+                    raise ValueError(f"bad step {step!r}")
+                if base == "*":
+                    continue
+                start, _, end = base.partition("-")
+                lo = _cron_value(start, idx)
+                if end and _cron_value(end, idx) < lo:
+                    raise ValueError(f"bad range {base!r}")
+    except ValueError as e:
+        raise ValueError(f"invalid cron expression {expr!r}: {e}") from None
 
 
 class PreviewLimits(BaseModel):

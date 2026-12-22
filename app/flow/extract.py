@@ -1,5 +1,6 @@
 """Field extraction and transforms for extract/follow/paginate nodes (lxml based)."""
 
+import json
 import logging
 import re
 from typing import Dict, List, Optional, Union
@@ -27,6 +28,70 @@ _URL_ATTRS = {"href", "src", "action", "data-src", "data-href"}
 
 class SelectorSyntaxError(ValueError):
     pass
+
+
+# ------------------------------------------------------------------ JSON paths
+
+_PATH_TOKEN_RE = re.compile(r"\[(\*|\d+)\]|([^.\[\]]+)")
+
+
+def parse_json_payload(text: str):
+    """Return parsed JSON if the payload is a JSON document, else None."""
+    stripped = (text or "").lstrip()
+    if not stripped or stripped[0] not in "{[":
+        return None
+    try:
+        return json.loads(stripped)
+    except ValueError:
+        return None
+
+
+def json_path(data, path: str) -> list:
+    """
+    Minimal JSON path: dotted keys, [n] index, [*] wildcard.
+    "data.items[*].name" -> list of matches (empty if nothing matches).
+    """
+    path = (path or "").strip().lstrip("$").lstrip(".")
+    if not path:
+        return [data]
+    tokens = []
+    pos = 0
+    for m in _PATH_TOKEN_RE.finditer(path):
+        gap = path[pos:m.start()]
+        if gap not in ("", "."):
+            raise SelectorSyntaxError(f"Invalid JSON path {path!r}")
+        tokens.append(m.group(1) if m.group(1) is not None else m.group(2))
+        pos = m.end()
+    if path[pos:]:
+        raise SelectorSyntaxError(f"Invalid JSON path {path!r}")
+
+    current = [data]
+    for token in tokens:
+        nxt = []
+        for node in current:
+            if token == "*":
+                if isinstance(node, list):
+                    nxt.extend(node)
+                elif isinstance(node, dict):
+                    nxt.extend(node.values())
+            elif token.isdigit() and isinstance(node, list):
+                idx = int(token)
+                if idx < len(node):
+                    nxt.append(node[idx])
+            elif isinstance(node, dict) and token in node:
+                nxt.append(node[token])
+        current = nxt
+    return current
+
+
+def _json_scalar(value) -> str:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def parse_html(html: str):
@@ -116,11 +181,22 @@ def apply_transforms(value: Value, transforms: List[Transform], base_url: str) -
 
 
 def extract_field(scope, page_text: str, rule: FieldRule, base_url: str) -> Value:
+    if rule.kind in ("css", "xpath") and isinstance(scope, (dict, list)):
+        raise SelectorSyntaxError(
+            f"field '{rule.name}' uses a {rule.kind} selector but the page is JSON; use kind=json"
+        )
     if rule.kind in ("css", "xpath"):
         values = [
             v for v in (_element_value(el, rule.attr, base_url)
                         for el in select(scope, rule.selector, rule.kind)) if v
         ]
+    elif rule.kind == "json":
+        if not isinstance(scope, (dict, list)):
+            raise SelectorSyntaxError(
+                f"field '{rule.name}' uses kind=json but the page is not JSON"
+            )
+        values = [_json_scalar(v) for v in json_path(scope, rule.selector) if v is not None]
+        values = [v for v in values if v != ""]
     elif rule.kind == "regex":
         try:
             pattern = re.compile(rule.selector)
@@ -141,13 +217,20 @@ def extract_field(scope, page_text: str, rule: FieldRule, base_url: str) -> Valu
 
 def extract_records(html: str, config: ExtractConfig, base_url: str) -> List[Dict[str, Value]]:
     """One record per page, or one per `item_selector` match. Required-empty records are dropped."""
-    root = parse_html(html)
-    scopes = select(root, config.item_selector) if config.item_selector else [root]
+    data = parse_json_payload(html)
+    if data is not None:
+        scopes = json_path(data, config.item_path) if config.item_path else [data]
+    else:
+        root = parse_html(html)
+        scopes = select(root, config.item_selector) if config.item_selector else [root]
 
     records = []
     for scope in scopes:
         # Text-based kinds look at the item when scoped, the whole page otherwise
-        text = _normalize(scope.text_content()) if hasattr(scope, "text_content") else ""
+        if data is not None:
+            text = _json_scalar(scope)
+        else:
+            text = _normalize(scope.text_content()) if hasattr(scope, "text_content") else ""
         record: Dict[str, Value] = {}
         for rule in config.fields:
             record[rule.name] = extract_field(scope, text, rule, base_url)
@@ -158,6 +241,11 @@ def extract_records(html: str, config: ExtractConfig, base_url: str) -> List[Dic
 
 
 def extract_links(html: str, selector: str, base_url: str) -> List[str]:
+    """CSS/XPath links for HTML pages; `selector` is a JSON path for JSON payloads."""
+    data = parse_json_payload(html)
+    if data is not None:
+        urls = [v for v in json_path(data, selector) if isinstance(v, str) and v]
+        return list(dict.fromkeys(urljoin(base_url, u) for u in urls))
     root = parse_html(html)
     links = []
     for el in select(root, selector):

@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { API_KEY_STORAGE } from './api/client'
-import { FlowEditorPage } from './pages/FlowEditorPage'
+const FlowEditorPage = lazy(() =>
+  import('./pages/FlowEditorPage').then((m) => ({ default: m.FlowEditorPage })),
+)
 import { FlowListPage } from './pages/FlowListPage'
 import './App.css'
 
@@ -50,7 +52,14 @@ export default function App() {
       <main className="app-main">
         <Routes>
           <Route path="/" element={<FlowListPage />} />
-          <Route path="/flows/:id" element={<FlowEditorPage />} />
+          <Route
+            path="/flows/:id"
+            element={
+              <Suspense fallback={<div className="page muted">Đang tải editor…</div>}>
+                <FlowEditorPage />
+              </Suspense>
+            }
+          />
         </Routes>
       </main>
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

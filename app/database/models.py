@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     JSON,
     UniqueConstraint,
+    Boolean,
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -88,6 +89,8 @@ class CrawlerFlow(Base):
     name = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
     definition = Column(JSON, nullable=False)
+    schedule = Column(String(100), nullable=True)  # 5-field cron
+    schedule_enabled = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -119,7 +122,30 @@ def init_db():
     except Exception as e:
         print(f"[Init] Could not create raw_pages unique index (duplicates?): {e}")
 
+    _add_missing_columns()
     seed_example_flows()
+
+
+def _add_missing_columns():
+    """create_all() never alters existing tables; add columns introduced later."""
+    from sqlalchemy import inspect, text
+
+    additions = {
+        "crawler_flows": {
+            "schedule": "VARCHAR(100)",
+            "schedule_enabled": "BOOLEAN NOT NULL DEFAULT 0",
+        },
+    }
+    inspector = inspect(engine)
+    for table, columns in additions.items():
+        if not inspector.has_table(table):
+            continue
+        existing = {c["name"] for c in inspector.get_columns(table)}
+        with engine.begin() as conn:
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    print(f"[Init] Added column {table}.{name}")
 
     # 2. Automatically load all YAML targets and create data tables
     try:

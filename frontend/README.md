@@ -22,8 +22,21 @@ npm run build        # tsc -b && vite build -> dist/
 npm run lint         # oxlint
 ```
 
-In production serve `dist/` behind a reverse proxy that forwards `/api/*` to the API
-(stripping the `/api` prefix).
+## Docker
+
+`Dockerfile` builds the app and serves it with nginx (`nginx.conf`): SPA fallback to
+`index.html`, and `/api/*` proxied to `http://api:8000/` (prefix stripped, 180s read
+timeout for slow previews). In docker compose the service is named `frontend`:
+
+```bash
+docker compose up -d frontend   # http://localhost:8080 (8080 -> 80)
+```
+
+## Features
+
+- Flow canvas, per-node config forms, visual selector picker, preview drawer, run history.
+- Schedule (cron, timezone from `GET /flows/meta`) in the flow settings panel.
+- JSON/XHR: fetch `capture_json_url_contains` (browser), extract `item_path`, field kind `json`.
 
 ## Notes
 

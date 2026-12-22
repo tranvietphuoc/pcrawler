@@ -518,3 +518,32 @@ async def run_flow_task(
         log(f"Critical Error: {e}")
         update_execution_status(exec_id, "failed", error=err_msg, logs=collected_logs)
         raise
+
+
+@broker.task(task_name="app.worker:run_scheduled_flow_task")
+async def run_scheduled_flow_task(flow_id: int) -> dict:
+    """
+    Fired by app.tasks.scheduler on the flow's cron. Creates an execution and
+    hands off to run_flow_task, skipping if the previous run is still active.
+    """
+    from datetime import timedelta
+
+    from app.flow.service import (
+        FlowNotFound,
+        create_flow_execution,
+        has_active_execution,
+        set_execution_task_id,
+    )
+    from app.tasks.broker import IDLE_TIMEOUT_MS
+
+    stale_after = timedelta(milliseconds=IDLE_TIMEOUT_MS)
+    if await asyncio.to_thread(has_active_execution, flow_id, stale_after):
+        print(f"[Scheduler] Flow {flow_id} still running, skipping this tick")
+        return {"status": "skipped", "reason": "previous run still active"}
+    try:
+        created = await asyncio.to_thread(create_flow_execution, flow_id, "schedule")
+    except FlowNotFound:
+        return {"status": "skipped", "reason": "flow deleted"}
+    task = await run_flow_task.kiq(exec_id=created["execution_id"], definition=created["definition"])
+    await asyncio.to_thread(set_execution_task_id, created["execution_id"], task.task_id)
+    return {"status": "queued", "execution_id": created["execution_id"]}

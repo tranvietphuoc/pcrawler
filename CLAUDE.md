@@ -72,8 +72,12 @@ Direct API Call ───────┘    (app.api)                        (ap
 - `extract.py` - lxml field extraction (css/xpath/regex/emails/phones) + transforms
 - `fetcher.py` - `EngineFetcher` (static httpx / Playwright with actions / auto fallback). Tests inject a fake `Fetcher`
 - API: `app/api/routers/flows.py` (`/flows` CRUD, `/flows/preview`, `/flows/render`, `/flows/{id}/run`); task `run_flow_task` in `app/worker.py` runs a definition snapshot
+- JSON: payloads starting with `{`/`[` are treated as JSON — `item_path` + field `kind: json` use a mini path syntax (`a.b[0]`, `items[*].name`); paginate/follow selectors become JSON paths. Browser fetch can capture XHR JSON via `capture_json_url_contains`
+- Scheduling: flows have `schedule` (5-field cron, `SCHEDULE_TIMEZONE`) + `schedule_enabled`. `app/tasks/scheduler.py` reads them from DB each tick; run exactly ONE `taskiq scheduler app.tasks.scheduler:scheduler` process (compose service `scheduler`). Ticks are skipped while the previous run is active
+- New columns on existing tables must be added in `_add_missing_columns()` (models.py) — there are no migrations
 - Example flows in `config/flows/*.json` are seeded when the table is empty
-- Tests: `uv run pytest tests/test_flow_engine.py tests/test_flow_api.py`
+- Frontend: `frontend/` (Vite + React Flow), dev `npm run dev` (proxies `/api` → :8000), docker service `frontend` on :8080
+- Tests: `uv run pytest tests/test_flow_*.py`
 
 **2. Worker Layer** (`app/worker.py`)
 - Taskiq tasks: `run_dynamic_batch_crawl_task`, `run_batch_crawl_task`, `run_list_crawl_task`

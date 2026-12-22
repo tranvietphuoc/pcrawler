@@ -30,7 +30,7 @@ export function FlowListPage() {
   const create = async () => {
     const trimmed = name.trim()
     if (!trimmed) return
-    const res = await attempt(api.createFlow({ name: trimmed, description: null, definition: emptyDefinition() }))
+    const res = await attempt(api.createFlow({ name: trimmed, description: null, definition: emptyDefinition(), schedule: null, schedule_enabled: false }))
     if (!res.ok) {
       setError(res.error)
       return
@@ -79,6 +79,11 @@ export function FlowListPage() {
                 <td>{f.id}</td>
                 <td>
                   <Link to={`/flows/${f.id}`}>{f.name}</Link>
+                  {f.schedule_enabled && f.schedule && (
+                    <span className="badge" title="Lịch chạy">
+                      ⏱ {f.schedule}
+                    </span>
+                  )}
                   {f.description && <div className="muted">{f.description}</div>}
                 </td>
                 <td>{new Date(f.updated_at).toLocaleString()}</td>

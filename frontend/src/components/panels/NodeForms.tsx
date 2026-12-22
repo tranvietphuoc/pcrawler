@@ -97,7 +97,26 @@ const RENDER_MODES = ['auto', 'static', 'browser'] as const
 export function FetchForm({ config, onChange, pick }: FormProps<FetchConfig>) {
   return (
     <>
-      <Select label="Render" value={config.render} options={RENDER_MODES} onChange={(render) => onChange({ ...config, render })} />
+      <Select
+        label="Render"
+        value={config.capture_json_url_contains ? 'browser' : config.render}
+        options={RENDER_MODES}
+        onChange={(render) => onChange({ ...config, render })}
+      />
+      <TextInput
+        label="Bắt JSON (XHR) có URL chứa"
+        value={config.capture_json_url_contains}
+        nullable
+        placeholder="/api/products"
+        hint="Chỉ với browser: response JSON khớp sẽ được gom thành mảng làm nội dung trang (dùng item path / field kiểu json). Bật mục này sẽ dùng render=browser."
+        onChange={(capture_json_url_contains) =>
+          onChange({
+            ...config,
+            capture_json_url_contains,
+            render: capture_json_url_contains ? 'browser' : config.render,
+          })
+        }
+      />
       <SelectorInput
         label="Chờ selector (browser)"
         value={config.wait_for}
@@ -141,6 +160,7 @@ export function PaginateForm({ config, onChange, pick }: FormProps<PaginateConfi
           label="Selector link trang sau"
           value={config.next_selector}
           nullable
+          hint={JSON_PATH_HINT}
           pick={pick}
           onChange={(next_selector) => onChange({ ...config, next_selector })}
         />
@@ -163,7 +183,8 @@ export function PaginateForm({ config, onChange, pick }: FormProps<PaginateConfi
 
 // ---------------------------------------------------------------- extract
 
-const FIELD_KINDS: readonly FieldKind[] = ['css', 'xpath', 'regex', 'emails', 'phones']
+const FIELD_KINDS: readonly FieldKind[] = ['css', 'xpath', 'regex', 'emails', 'phones', 'json']
+const JSON_PATH_HINT = 'Khi trang là JSON, giá trị này được hiểu là JSON path (vd: next_url, links[*].href)'
 const TRANSFORM_TYPES: readonly TransformType[] = [
   'trim',
   'lower',
@@ -224,7 +245,7 @@ function FieldEditor({
   onRemove: () => void
   pick: PickFn
 }) {
-  const usesSelector = field.kind === 'css' || field.kind === 'xpath' || field.kind === 'regex'
+  const usesSelector = field.kind !== 'emails' && field.kind !== 'phones'
   return (
     <div className="card">
       <div className="row">
@@ -245,8 +266,9 @@ function FieldEditor({
           />
         ) : (
           <TextInput
-            label={field.kind === 'regex' ? 'Regex (trên text trang)' : 'XPath'}
+            label={field.kind === 'regex' ? 'Regex (trên text trang)' : field.kind === 'json' ? 'JSON path' : 'XPath'}
             value={field.selector}
+            placeholder={field.kind === 'json' ? 'price.amount, tags[*].name' : undefined}
             onChange={(selector) => onChange({ ...field, selector: selector ?? '' })}
           />
         ))}
@@ -286,6 +308,14 @@ export function ExtractForm({ config, onChange, pick }: FormProps<ExtractConfig>
         pick={pick}
         hint="Để trống = 1 bản ghi mỗi trang; có giá trị = 1 bản ghi mỗi phần tử khớp"
         onChange={(item_selector) => onChange({ ...config, item_selector })}
+      />
+      <TextInput
+        label="Item path (JSON)"
+        value={config.item_path}
+        nullable
+        placeholder="data.items[*]"
+        hint="Dùng khi trang là JSON: key dạng a.b, [n] chỉ số, [*] tất cả"
+        onChange={(item_path) => onChange({ ...config, item_path })}
       />
       <div className="section-title">
         Fields
@@ -336,6 +366,7 @@ export function FollowForm({ config, onChange, pick }: FormProps<FollowConfig>) 
         <SelectorInput
           label="Selector link"
           value={config.link_selector}
+          hint={JSON_PATH_HINT}
           pick={pick}
           onChange={(link_selector) => onChange({ ...config, link_selector: link_selector ?? '' })}
         />

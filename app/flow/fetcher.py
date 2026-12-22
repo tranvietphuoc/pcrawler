@@ -2,13 +2,14 @@
 
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import socket
 from dataclasses import dataclass
 from typing import List, Optional, Protocol
 
-from app.flow.extract import visible_text_length
+from app.flow.extract import parse_json_payload, visible_text_length
 from app.flow.schema import BrowserAction, FetchConfig
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,22 @@ class EngineFetcher:
 
         timeout_ms = config.timeout_s * 1000
         context, page = await browser_service.create_context(proxy=self._proxy(config))
+        captured: List[asyncio.Task] = []
+        needle = config.capture_json_url_contains
+
+        async def _read_json(response):
+            try:
+                return await response.json()
+            except Exception:  # non-JSON body, aborted request, page closed
+                return None
+
+        if needle:
+            def _on_response(response):
+                content_type = response.headers.get("content-type", "")
+                if needle in response.url and "json" in content_type:
+                    captured.append(asyncio.ensure_future(_read_json(response)))
+
+            page.on("response", _on_response)
         try:
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             if config.wait_for:
@@ -113,6 +130,10 @@ class EngineFetcher:
             if config.wait_after_ms:
                 await page.wait_for_timeout(config.wait_after_ms)
             await _run_actions(page, config.actions, timeout_ms)
+            if needle:
+                bodies = [b for b in await asyncio.gather(*captured) if b is not None]
+                logger.info(f"[Flow] captured {len(bodies)} JSON responses matching {needle!r}")
+                return FetchResult(html=json.dumps(bodies, ensure_ascii=False), final_url=page.url)
             return FetchResult(html=await page.content(), final_url=page.url)
         finally:
             await browser_service.close_context(context)
@@ -121,11 +142,15 @@ class EngineFetcher:
         # Note: redirects are not re-checked; acceptable for the threat model
         # (blocks direct targeting), tighten if exposed to untrusted users.
         await ensure_public_url(url)
-        needs_browser = bool(config.actions or config.wait_for)
+        needs_browser = bool(config.actions or config.wait_for or config.capture_json_url_contains)
         if config.render == "browser" or (config.render == "auto" and needs_browser):
             return await self.fetch_browser(url, config)
         result = await self.fetch_static(url, config)
-        if config.render == "auto" and visible_text_length(result.html) < AUTO_RENDER_MIN_TEXT:
+        if (
+            config.render == "auto"
+            and parse_json_payload(result.html) is None
+            and visible_text_length(result.html) < AUTO_RENDER_MIN_TEXT
+        ):
             logger.info(f"[Flow] {url} looks JS-rendered, retrying with browser")
             return await self.fetch_browser(url, config)
         return result
