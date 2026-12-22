@@ -212,3 +212,18 @@ def test_notify_test_endpoint_blocks_internal_webhook():
 
     r = TestClient(app).post("/flows/notify-test", json={"webhook_url": "http://127.0.0.1:9/x"})
     assert r.status_code == 200 and r.json()["ok"] is False and "non-public" in r.json()["error"]
+
+
+@pytest.mark.parametrize("status, saved, errors, icon, phrase", [
+    ("completed", 3, 0, "✅", "completed: 3 records"),
+    ("completed", 0, 0, "⚠️", "NO records"),
+    ("completed_with_errors", 0, 2, "⚠️", "NO records"),
+    ("completed_with_errors", 5, 1, "⚠️", "completed with errors"),
+    ("failed", 0, 1, "❌", "failed"),
+])
+def test_notify_payload_text(status, saved, errors, icon, phrase):
+    from app.flow.notify import build_payload
+
+    p = build_payload("f", 1, "e", status, saved, errors)
+    assert p["text"].startswith(icon) and phrase in p["text"]
+    assert p["no_records"] == (status != "failed" and saved == 0)

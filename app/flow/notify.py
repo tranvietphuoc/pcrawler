@@ -36,14 +36,23 @@ async def send_webhook(url: str, payload: dict) -> Tuple[bool, Optional[int], Op
 
 
 def build_payload(flow_name: str, flow_id, execution_id: str, status: str, saved: int, errors: int) -> dict:
-    icon = {"failed": "❌", "completed_with_errors": "⚠️"}.get(status, "✅")
+    no_records = status != "failed" and saved == 0
+    if status == "failed":
+        icon, summary = "❌", f"failed: {errors} errors"
+    elif no_records:
+        # A "successful" run that found nothing usually means broken selectors
+        icon, summary = "⚠️", f"finished with NO records ({errors} errors)"
+    elif status == "completed_with_errors":
+        icon, summary = "⚠️", f"completed with errors: {saved} records, {errors} errors"
+    else:
+        icon, summary = "✅", f"completed: {saved} records"
     return {
-        "text": f"{icon} PCrawler flow '{flow_name}' {status}: {saved} records, {errors} errors "
-        f"(execution {execution_id})",
+        "text": f"{icon} PCrawler flow '{flow_name}' {summary} (execution {execution_id})",
         "flow_id": flow_id,
         "flow_name": flow_name,
         "execution_id": execution_id,
         "status": status,
         "saved": saved,
         "errors": errors,
+        "no_records": no_records,
     }
