@@ -1,11 +1,12 @@
-from typing import Annotated, Any, Dict, List
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Path, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.database.data_service import DataService, IDENTIFIER_PATTERN
 from app.database.models import DATABASE_URL
+from app.database.table_store import export_csv, export_xlsx, query_rows
 
 router = APIRouter()
 
@@ -81,11 +82,38 @@ def get_table_count(table_name: TableName):
     return {"count": data_service.count_rows(table_name)}
 
 
-@router.get("/tables/{table_name}/export")
-def export_table_csv(table_name: TableName):
+@router.get("/tables/{table_name}/rows")
+def get_table_rows(
+    table_name: TableName,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    execution_id: Optional[str] = None,
+    q: Annotated[Optional[str], Query(max_length=200)] = None,
+):
+    """Paginated rows with total count, optional run filter and full-text-ish search."""
     _require_table(table_name)
+    return query_rows(data_service.engine, table_name, limit, offset, execution_id, q)
+
+
+@router.get("/tables/{table_name}/export")
+def export_table(
+    table_name: TableName,
+    format: Literal["csv", "xlsx"] = "csv",
+    execution_id: Optional[str] = None,
+):
+    _require_table(table_name)
+    suffix = f"_{execution_id[:8]}" if execution_id else ""
+    filename = f"{table_name}{suffix}.{format}"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if format == "xlsx":
+        content = export_xlsx(data_service.engine, table_name, execution_id)
+        return Response(
+            content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers=headers,
+        )
     return StreamingResponse(
-        data_service.export_csv_generator(table_name),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{table_name}.csv"'},
+        export_csv(data_service.engine, table_name, execution_id),
+        media_type="text/csv; charset=utf-8",
+        headers=headers,
     )

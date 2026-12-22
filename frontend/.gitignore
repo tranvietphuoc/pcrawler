@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# The repo root ignores *.json, ui/ and data/ (legacy rules for the Python app);
+# re-include the frontend's config and source folders.
+!*.json
+!src/components/ui/
+!src/features/data/

@@ -1,6 +1,21 @@
 // Mirrors app/flow/schema.py — keep in sync.
 
-export type NodeType = 'start' | 'fetch' | 'paginate' | 'extract' | 'llm_extract' | 'follow' | 'save'
+export type NodeType =
+  | 'start'
+  | 'fetch'
+  | 'paginate'
+  | 'discover'
+  | 'extract'
+  | 'llm_extract'
+  | 'follow'
+  | 'filter'
+  | 'transform'
+  | 'dedupe'
+  | 'split'
+  | 'save'
+  | 'webhook_out'
+
+export const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
 
 export interface Position {
   x: number
@@ -50,13 +65,21 @@ export interface FieldRule {
   transforms: Transform[]
 }
 
+// ----------------------------------------------------------------- node configs
+
 export interface StartConfig {
   urls: string[]
   url_pattern: string | null
   ids: string[]
+  sitemap_url: string | null
+  sitemap_filter: string | null
+  from_table: string | null
+  from_column: string | null
+  max_urls: number | null
 }
 
 export type RenderMode = 'auto' | 'static' | 'browser'
+export type HttpMethod = 'GET' | 'POST'
 
 export interface FetchConfig {
   render: RenderMode
@@ -68,6 +91,10 @@ export interface FetchConfig {
   use_proxy: boolean
   // browser only: capture JSON responses whose URL contains this substring
   capture_json_url_contains: string | null
+  method: HttpMethod
+  headers: Record<string, string>
+  body: string | null
+  retries: number
 }
 
 export type PaginateMode = 'next_selector' | 'url_template'
@@ -77,6 +104,15 @@ export interface PaginateConfig {
   next_selector: string | null
   url_template: string | null
   start_page: number
+  max_pages: number
+}
+
+export interface DiscoverConfig {
+  link_selector: string
+  same_domain: boolean
+  include_pattern: string | null
+  exclude_pattern: string | null
+  max_depth: number
   max_pages: number
 }
 
@@ -101,23 +137,113 @@ export interface LlmExtractConfig {
 
 export interface FollowConfig {
   url_field: string | null
+  url_template: string | null
   link_selector: string | null
   max_links: number | null
 }
 
+export type ConditionOp =
+  | 'exists'
+  | 'not_exists'
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'regex'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+
+export const CONDITION_OPS: readonly ConditionOp[] = [
+  'exists',
+  'not_exists',
+  'equals',
+  'not_equals',
+  'contains',
+  'not_contains',
+  'regex',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+]
+
+export interface Condition {
+  field: string
+  op: ConditionOp
+  value: string | null
+}
+
+export interface FilterConfig {
+  conditions: Condition[]
+  match: 'all' | 'any'
+}
+
+export type TransformOpType = 'set' | 'rename' | 'delete' | 'apply'
+
+export interface TransformOp {
+  op: TransformOpType
+  field: string
+  to: string | null
+  template: string | null
+  transforms: Transform[]
+}
+
+export interface TransformConfig {
+  operations: TransformOp[]
+}
+
+export interface DedupeConfig {
+  keys: string[]
+}
+
+export interface SplitConfig {
+  field: string
+  separator: string | null
+  as_field: string | null
+}
+
+export type ColumnType = 'text' | 'integer' | 'float' | 'boolean' | 'datetime' | 'json'
+export const COLUMN_TYPES: readonly ColumnType[] = ['text', 'integer', 'float', 'boolean', 'datetime', 'json']
+
+export interface ColumnDef {
+  name: string
+  type: ColumnType
+  required: boolean
+  index: boolean
+}
+
+export type SchemaMode = 'auto' | 'strict' | 'hybrid'
+
 export interface SaveConfig {
   table_name: string
   unique_key: string
+  schema_mode: SchemaMode
+  columns: ColumnDef[]
+  add_metadata: boolean
+}
+
+export interface WebhookOutConfig {
+  url: string
+  headers: Record<string, string>
+  batch_size: number
 }
 
 export interface NodeConfigMap {
   start: StartConfig
   fetch: FetchConfig
   paginate: PaginateConfig
+  discover: DiscoverConfig
   extract: ExtractConfig
   llm_extract: LlmExtractConfig
   follow: FollowConfig
+  filter: FilterConfig
+  transform: TransformConfig
+  dedupe: DedupeConfig
+  split: SplitConfig
   save: SaveConfig
+  webhook_out: WebhookOutConfig
 }
 
 interface NodeDefBase<T extends NodeType> {
@@ -174,24 +300,43 @@ export interface FlowDefinition {
   settings: FlowSettings
 }
 
+// Mirrors the groups in schema.py
+const PAGE_PROCESSORS: readonly NodeType[] = ['paginate', 'discover']
+const EXTRACTORS: readonly NodeType[] = ['extract', 'llm_extract']
+const RECORD_PROCESSORS: readonly NodeType[] = ['filter', 'transform', 'dedupe', 'split']
+const SINKS: readonly NodeType[] = ['save', 'webhook_out']
+const RECORD_NEXT: readonly NodeType[] = [...RECORD_PROCESSORS, ...SINKS, 'follow']
+
 export const ALLOWED_EDGES: Record<NodeType, readonly NodeType[]> = {
   start: ['fetch'],
-  fetch: ['paginate', 'extract', 'llm_extract', 'follow'],
-  paginate: ['extract', 'llm_extract', 'follow'],
-  extract: ['follow', 'save'],
-  llm_extract: ['follow', 'save'],
+  fetch: [...PAGE_PROCESSORS, ...EXTRACTORS, 'follow'],
+  paginate: [...EXTRACTORS, 'follow', 'discover'],
+  discover: [...EXTRACTORS, 'follow', 'paginate'],
+  extract: RECORD_NEXT,
+  llm_extract: RECORD_NEXT,
+  filter: RECORD_NEXT,
+  transform: RECORD_NEXT,
+  dedupe: RECORD_NEXT,
+  split: RECORD_NEXT,
   follow: ['fetch'],
   save: [],
+  webhook_out: [],
 }
 
 export const NODE_TYPES: readonly NodeType[] = [
   'start',
   'fetch',
   'paginate',
+  'discover',
+  'follow',
   'extract',
   'llm_extract',
-  'follow',
+  'filter',
+  'transform',
+  'dedupe',
+  'split',
   'save',
+  'webhook_out',
 ]
 
 // ------------------------------------------------------------------ API shapes
@@ -216,6 +361,13 @@ export interface FlowUpsert {
   definition: FlowDefinition
   schedule: string | null
   schedule_enabled: boolean
+}
+
+export interface FlowTemplate {
+  key: string
+  name: string
+  description: string | null
+  definition: FlowDefinition
 }
 
 export interface FlowMeta {
@@ -286,3 +438,21 @@ export interface ExecutionStatus {
   logs?: ExecutionLog[]
   error?: string | null
 }
+
+export interface TableColumn {
+  name: string
+  type: string
+}
+
+export interface TableRows {
+  columns: string[]
+  rows: DataRow[]
+  total: number
+}
+
+export interface ValidationIssue {
+  loc: Array<string | number>
+  msg: string
+}
+
+export type ExportFormat = 'csv' | 'xlsx'

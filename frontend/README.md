@@ -1,7 +1,7 @@
-# PCrawler Flow Editor
+# PCrawler UI
 
-React + TypeScript + Vite + `@xyflow/react` UI for building crawler flows
-(start → fetch → paginate → extract → follow → save) on top of the PCrawler API.
+React 19 + TypeScript (strict) + Vite + `@xyflow/react` app for building, previewing, running
+and exporting crawler flows on top of the PCrawler API.
 
 ## Dev
 
@@ -11,9 +11,9 @@ npm run dev          # http://localhost:5173, proxies /api -> http://localhost:8
 ```
 
 - `VITE_API_TARGET` — backend URL for the dev proxy (default `http://localhost:8000`).
-- `VITE_API_BASE` — API base path used by the browser (default `/api`). Set it to a full URL
-  only if the API is served elsewhere (then configure `CORS_ORIGINS` on the backend).
-- API key: “Cài đặt” in the header stores `X-API-Key` in localStorage (`pcrawler_api_key`).
+- `VITE_API_BASE` — API base path used by the browser (default `/api`). Set a full URL only if the
+  API is served elsewhere (then configure `CORS_ORIGINS` on the backend).
+- API key, theme and default preview limits live in **Cài đặt** (stored in localStorage).
 
 ## Build
 
@@ -24,22 +24,46 @@ npm run lint         # oxlint
 
 ## Docker
 
-`Dockerfile` builds the app and serves it with nginx (`nginx.conf`): SPA fallback to
-`index.html`, and `/api/*` proxied to `http://api:8000/` (prefix stripped, 180s read
-timeout for slow previews). In docker compose the service is named `frontend`:
+`Dockerfile` builds the app and serves it with nginx (`nginx.conf`): SPA fallback to `index.html`,
+`/api/*` proxied to `http://api:8000/` (prefix stripped, 180s timeout for slow previews).
 
 ```bash
-docker compose up -d frontend   # http://localhost:8080 (8080 -> 80)
+docker compose up -d frontend   # http://localhost:8080
 ```
 
-## Features
+## Screens
 
-- Flow canvas, per-node config forms, visual selector picker, preview drawer, run history.
-- Schedule (cron, timezone from `GET /flows/meta`) in the flow settings panel.
-- JSON/XHR: fetch `capture_json_url_contains` (browser), extract `item_path`, field kind `json`.
+- **Flows** — cards with schedule badge and last run status; create blank or from a template
+  (`GET /flows/templates`), duplicate, export/import JSON, delete (with confirmation).
+- **Editor**
+  - Palette (searchable, grouped: Nguồn / Tải trang / Trích xuất / Xử lý dữ liệu / Đầu ra);
+    drag-and-drop or click (auto-connects to the selected node when allowed).
+  - Canvas: minimap, snap-to-grid, auto-layout (dagre), multi-select, double-click to rename,
+    drop a connection on empty space to pick the next node type, validation errors on nodes.
+  - Inspector: per-node forms (Cấu hình) and preview stats/sample (Dữ liệu); flow settings
+    (general, schedule, login session, notifications) when nothing is selected.
+  - Bottom panel (resizable): Preview table (column toggle, JSON view, copy JSON/CSV), logs,
+    errors (click to jump to the node), run history with per-run CSV/XLSX export.
+  - Shortcuts: `Ctrl+S` save, `Ctrl+Enter` preview, `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo,
+    `Ctrl+C` / `Ctrl+V` / `Ctrl+D` copy/paste/duplicate, `Delete` remove. Unsaved changes are
+    guarded on navigation and tab close.
+- **Dữ liệu** — table browser with search, execution filter, column visibility, pagination,
+  CSV / Excel export.
+- **Save node schema** — `auto` (new fields become TEXT columns), `strict` (only declared typed
+  columns), `hybrid` (declared typed columns + everything else in JSON `_extra`). Columns can be
+  inferred from the last preview.
 
-## Notes
+## Layout
 
-- `src/types/flow.ts` mirrors `app/flow/schema.py`; keep them in sync.
-- The selector picker renders `/flows/render` HTML in a sandboxed iframe
-  (`allow-same-origin`, no scripts), so page JavaScript never runs in the UI.
+```
+src/
+  api/client.ts            fetch wrapper (X-API-Key, 422 issues, file downloads)
+  types/flow.ts            mirror of app/flow/schema.py — keep in sync
+  lib/                     defaults & node metadata, graph helpers, dagre layout, prefs, cron, selector
+  components/ui/           Button, Badge, Dialog, Tabs, Section, form controls, toasts/confirm
+  components/DataTable.tsx shared grid + column toggle
+  features/flows|editor|data|settings
+```
+
+The selector picker renders `/flows/render` HTML in a sandboxed iframe (`allow-same-origin`, no
+scripts), so page JavaScript never runs in the UI.

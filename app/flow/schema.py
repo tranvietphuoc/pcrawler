@@ -88,17 +88,44 @@ class FieldRule(BaseModel):
 
 
 class StartConfig(BaseModel):
+    """URL sources (combinable): list, pattern+ids, sitemap, or a column of an existing table."""
+
     urls: List[str] = Field(default_factory=list)
     url_pattern: Optional[str] = None  # e.g. "https://site/{id}"
     ids: List[str] = Field(default_factory=list)
+    sitemap_url: Optional[str] = None  # sitemap.xml or sitemap index (gz ok)
+    sitemap_filter: Optional[str] = None  # regex; keep only matching <loc>
+    from_table: Optional[str] = Field(None, pattern=IDENTIFIER_PATTERN)  # chain crawls
+    from_column: Optional[str] = Field(None, pattern=IDENTIFIER_PATTERN)
+    max_urls: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _has_input(self):
-        if not self.urls and not (self.url_pattern and self.ids):
-            raise ValueError("start needs `urls` or `url_pattern` + `ids`")
+        if not (
+            self.urls
+            or (self.url_pattern and self.ids)
+            or self.sitemap_url
+            or self.from_table
+        ):
+            raise ValueError(
+                "start needs urls, url_pattern + ids, sitemap_url or from_table + from_column"
+            )
         if self.url_pattern and "{id}" not in self.url_pattern:
             raise ValueError("url_pattern must contain {id}")
+        if bool(self.from_table) != bool(self.from_column):
+            raise ValueError("from_table and from_column go together")
+        if self.sitemap_filter:
+            _check_regex(self.sitemap_filter)
         return self
+
+
+def _check_regex(pattern: str) -> None:
+    import re
+
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        raise ValueError(f"invalid regex {pattern!r}: {e}") from None
 
 
 class FetchConfig(BaseModel):
@@ -113,6 +140,12 @@ class FetchConfig(BaseModel):
     # Browser only: capture JSON (XHR/fetch) responses whose URL contains this;
     # the page payload then becomes a JSON array of the captured bodies.
     capture_json_url_contains: Optional[str] = None
+    # HTTP options (static render). Values may use {{secret:NAME}}; body may use
+    # {field} placeholders filled from the incoming record (e.g. POST APIs).
+    method: Literal["GET", "POST"] = "GET"
+    headers: Dict[str, str] = Field(default_factory=dict)
+    body: Optional[str] = None
+    retries: int = Field(2, ge=0, le=10)  # extra attempts on network errors / 429 / 5xx
 
 
 class PaginateConfig(BaseModel):
@@ -154,22 +187,140 @@ class LlmExtractConfig(BaseModel):
 
 
 class FollowConfig(BaseModel):
-    # Either take the URL from a record field (after extract),
-    # or collect links from the page with a selector (after fetch).
+    # One source: a record field (after extract), a URL template filled from
+    # record fields ("https://api/item/{id}"), or page links (after fetch).
     url_field: Optional[str] = None
+    url_template: Optional[str] = None
     link_selector: Optional[str] = None
     max_links: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def _one_source(self):
-        if bool(self.url_field) == bool(self.link_selector):
-            raise ValueError("follow needs exactly one of url_field or link_selector")
+        sources = [self.url_field, self.url_template, self.link_selector]
+        if sum(bool(x) for x in sources) != 1:
+            raise ValueError("follow needs exactly one of url_field, url_template, link_selector")
         return self
 
 
+class DiscoverConfig(BaseModel):
+    """Crawl a site by following links (BFS), feeding pages back into the upstream fetch."""
+
+    link_selector: str = "a[href]"
+    same_domain: bool = True
+    include_pattern: Optional[str] = None  # regex a URL must match to be crawled
+    exclude_pattern: Optional[str] = None
+    max_depth: int = Field(2, ge=1, le=20)
+    max_pages: int = Field(100, ge=1, le=100000)
+
+    @model_validator(mode="after")
+    def _regexes(self):
+        for p in (self.include_pattern, self.exclude_pattern):
+            if p:
+                _check_regex(p)
+        return self
+
+
+class Condition(BaseModel):
+    field: str
+    op: Literal[
+        "exists", "not_exists", "equals", "not_equals", "contains", "not_contains",
+        "regex", "gt", "gte", "lt", "lte",
+    ]
+    value: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _value_needed(self):
+        if self.op not in ("exists", "not_exists") and self.value is None:
+            raise ValueError(f"condition '{self.op}' needs a value")
+        if self.op == "regex":
+            _check_regex(self.value or "")
+        return self
+
+
+class FilterConfig(BaseModel):
+    conditions: List[Condition] = Field(min_length=1)
+    match: Literal["all", "any"] = "all"
+
+
+class TransformOp(BaseModel):
+    """
+    set: field = template ("{first} {last}", "{price} VND") or literal
+    rename: field -> to;  delete: drop field;  apply: run value transforms on field
+    """
+
+    op: Literal["set", "rename", "delete", "apply"]
+    field: str = Field(pattern=IDENTIFIER_PATTERN)
+    to: Optional[str] = Field(None, pattern=IDENTIFIER_PATTERN)
+    template: Optional[str] = None
+    transforms: List[Transform] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _args(self):
+        if self.op == "rename" and not self.to:
+            raise ValueError("rename needs `to`")
+        if self.op == "set" and self.template is None:
+            raise ValueError("set needs `template`")
+        return self
+
+
+class TransformConfig(BaseModel):
+    operations: List[TransformOp] = Field(min_length=1)
+
+
+class DedupeConfig(BaseModel):
+    keys: List[str] = Field(min_length=1)  # records with equal values are dropped
+
+
+class SplitConfig(BaseModel):
+    """One record per element of a list field (or delimited string)."""
+
+    field: str
+    separator: Optional[str] = None  # split strings; None = only real lists / JSON arrays
+    as_field: Optional[str] = Field(None, pattern=IDENTIFIER_PATTERN)  # default: same field
+
+
+ColumnType = Literal["text", "integer", "float", "boolean", "datetime", "json"]
+
+
+class ColumnDef(BaseModel):
+    name: str = Field(pattern=IDENTIFIER_PATTERN)
+    type: ColumnType = "text"
+    required: bool = False  # record skipped (counted as error) if empty
+    index: bool = False
+
+
 class SaveConfig(BaseModel):
+    """
+    schema_mode:
+      auto   - every record key becomes a TEXT column (added on the fly)
+      strict - only `columns` are stored, values coerced to their types
+      hybrid - typed `columns` + everything else kept in a JSON `_extra` column
+    """
+
     table_name: str = Field(pattern=IDENTIFIER_PATTERN)
     unique_key: str = Field("source_url", pattern=IDENTIFIER_PATTERN)
+    schema_mode: Literal["auto", "strict", "hybrid"] = "auto"
+    columns: List[ColumnDef] = Field(default_factory=list)
+    add_metadata: bool = True  # _execution_id, _crawled_at columns
+
+    @model_validator(mode="after")
+    def _columns(self):
+        names = [c.name for c in self.columns]
+        if len(names) != len(set(names)):
+            raise ValueError("column names must be unique")
+        if self.schema_mode != "auto" and not self.columns:
+            raise ValueError(f"schema_mode '{self.schema_mode}' needs at least one column")
+        if self.schema_mode != "auto" and self.unique_key not in names + ["source_url"]:
+            raise ValueError("unique_key must be one of the declared columns (or source_url)")
+        return self
+
+
+class WebhookOutConfig(BaseModel):
+    """POST records (in batches) to an external URL, e.g. N8N, Zapier, your API."""
+
+    url: str = Field(pattern=r"^https?://")
+    headers: Dict[str, str] = Field(default_factory=dict)  # may use {{secret:NAME}}
+    batch_size: int = Field(50, ge=1, le=1000)
 
 
 # ------------------------------------------------------------------------ nodes
@@ -216,22 +367,65 @@ class SaveNode(_NodeBase):
     config: SaveConfig
 
 
+class DiscoverNode(_NodeBase):
+    type: Literal["discover"]
+    config: DiscoverConfig = Field(default_factory=DiscoverConfig)
+
+
+class FilterNode(_NodeBase):
+    type: Literal["filter"]
+    config: FilterConfig
+
+
+class TransformNode(_NodeBase):
+    type: Literal["transform"]
+    config: TransformConfig
+
+
+class DedupeNode(_NodeBase):
+    type: Literal["dedupe"]
+    config: DedupeConfig
+
+
+class SplitNode(_NodeBase):
+    type: Literal["split"]
+    config: SplitConfig
+
+
+class WebhookOutNode(_NodeBase):
+    type: Literal["webhook_out"]
+    config: WebhookOutConfig
+
+
 FlowNode = Annotated[
     Union[
-        StartNode, FetchNode, PaginateNode, ExtractNode, LlmExtractNode, FollowNode, SaveNode
+        StartNode, FetchNode, PaginateNode, DiscoverNode, ExtractNode, LlmExtractNode,
+        FollowNode, FilterNode, TransformNode, DedupeNode, SplitNode, SaveNode, WebhookOutNode,
     ],
     Field(discriminator="type"),
 ]
 
+# Page stage: items carry html. Record stage: items carry a record.
+PAGE_PROCESSORS = {"paginate", "discover"}
+EXTRACTORS = {"extract", "llm_extract"}
+RECORD_PROCESSORS = {"filter", "transform", "dedupe", "split"}
+SINKS = {"save", "webhook_out"}
+
 # Which node types may feed which (enforced on save, mirrored in the frontend)
 ALLOWED_EDGES: Dict[str, set] = {
     "start": {"fetch"},
-    "fetch": {"paginate", "extract", "llm_extract", "follow"},
-    "paginate": {"extract", "llm_extract", "follow"},
-    "extract": {"follow", "save"},
-    "llm_extract": {"follow", "save"},
+    "fetch": PAGE_PROCESSORS | EXTRACTORS | {"follow"},
+    "paginate": EXTRACTORS | {"follow", "discover"},
+    "discover": EXTRACTORS | {"follow", "paginate"},
+    "extract": RECORD_PROCESSORS | SINKS | {"follow"},
+    "llm_extract": RECORD_PROCESSORS | SINKS | {"follow"},
+    "filter": RECORD_PROCESSORS | SINKS | {"follow"},
+    "transform": RECORD_PROCESSORS | SINKS | {"follow"},
+    "dedupe": RECORD_PROCESSORS | SINKS | {"follow"},
+    "split": RECORD_PROCESSORS | SINKS | {"follow"},
     "follow": {"fetch"},
     "save": set(),
+    "webhook_out": set(),
 }
 
 

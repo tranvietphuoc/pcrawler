@@ -41,6 +41,21 @@ async def ensure_public_url(url: str) -> None:
             raise BlockedURLError(f"URL resolves to a non-public address ({ip}): {url}")
 
 
+def is_retryable(exc: Exception) -> bool:
+    """Transient failures worth retrying: network errors, timeouts, 429 and 5xx."""
+    import httpx
+
+    if isinstance(exc, (BlockedURLError, PermissionError)):
+        return False
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return code == 429 or code >= 500
+    if isinstance(exc, (httpx.TransportError, asyncio.TimeoutError, ConnectionError)):
+        return True
+    # Playwright raises its own TimeoutError / Error for navigation failures
+    return type(exc).__name__ in ("TimeoutError", "Error") and "playwright" in type(exc).__module__
+
+
 # Below this much visible text a static response is treated as a JS shell
 AUTO_RENDER_MIN_TEXT = 200
 
@@ -184,26 +199,38 @@ class EngineFetcher:
         else:
             client = await _get_httpx_client()
 
+        from app.flow.secrets import resolve_mapping, resolve_secrets
+
         base_headers = {
             "User-Agent": random.choice(_HTTPX_USER_AGENTS),
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
         }
+        base_headers.update(resolve_mapping(config.headers))
+        body = resolve_secrets(config.body) if config.body else None
+        method = config.method
         try:
             current = url
             for _ in range(MAX_REDIRECTS + 1):
                 await ensure_public_url(current)
                 headers = dict(base_headers)
                 if self.session:
-                    headers.update(self.session.headers)
+                    headers = {**base_headers, **self.session.headers, **resolve_mapping(config.headers)}
                     cookie = self.session.cookie_header(current)
                     if cookie:
                         headers["Cookie"] = cookie
-                response = await client.get(
-                    current, headers=headers, follow_redirects=False, timeout=config.timeout_s
+                response = await client.request(
+                    method,
+                    current,
+                    headers=headers,
+                    content=body.encode() if body is not None else None,
+                    follow_redirects=False,
+                    timeout=config.timeout_s,
                 )
                 if response.is_redirect and response.headers.get("location"):
                     current = str(response.url.join(response.headers["location"]))
+                    if response.status_code in (301, 302, 303):
+                        method, body = "GET", None  # browsers switch to GET here
                     continue
                 response.raise_for_status()
                 return FetchResult(html=response.text, final_url=str(response.url))
@@ -224,11 +251,13 @@ class EngineFetcher:
 
         timeout_ms = config.timeout_s * 1000
         context, page = await browser_service.create_context(proxy=self._proxy(config))
-        if self.session:
-            if self.session.cookies:
-                await context.add_cookies(self.session.cookies)
-            if self.session.headers:
-                await context.set_extra_http_headers(self.session.headers)
+        from app.flow.secrets import resolve_mapping
+
+        extra_headers = {**(self.session.headers if self.session else {}), **resolve_mapping(config.headers)}
+        if self.session and self.session.cookies:
+            await context.add_cookies(self.session.cookies)
+        if extra_headers:
+            await context.set_extra_http_headers(extra_headers)
         captured: List[asyncio.Task] = []
         needle = config.capture_json_url_contains
 
@@ -268,6 +297,9 @@ class EngineFetcher:
         # internal responses are never returned to the user).
         await ensure_public_url(url)
         needs_browser = bool(config.actions or config.wait_for or config.capture_json_url_contains)
+        if config.method == "POST":
+            # POST bodies are only supported by the HTTP client
+            return await self.fetch_static(url, config)
         if config.render == "browser" or (config.render == "auto" and needs_browser):
             return await self.fetch_browser(url, config)
         result = await self.fetch_static(url, config)

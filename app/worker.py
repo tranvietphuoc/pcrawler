@@ -510,12 +510,19 @@ async def run_flow_task(
             last_flush[0] = len(collected_logs)
             update_execution_status(exec_id, "running", logs=collected_logs)
 
-    async def sink(table: str, unique_key: str, rows: list) -> int:
-        return await asyncio.to_thread(data_service.bulk_insert_data, table, rows, unique_key)
-
     try:
+        from app.flow.runtime import make_sink, make_table_reader, send_webhook_batch
+
         flow = FlowDefinition.model_validate(definition)
-        result = await FlowEngine(flow, EngineFetcher(), sink=sink, log=log).run()
+        result = await FlowEngine(
+            flow,
+            EngineFetcher(),
+            sink=make_sink(data_service, log),
+            log=log,
+            webhook_sender=send_webhook_batch,
+            table_reader=make_table_reader(data_service),
+            run_id=exec_id,
+        ).run()
         status = "completed_with_errors" if result.errors else "completed"
         log(f"Flow complete: {result.saved} records saved, {len(result.errors)} errors")
         await notify(status, result.saved, len(result.errors))

@@ -73,7 +73,7 @@ def _json_flow():
 def test_json_api_flow_with_pagination():
     saved = []
 
-    async def sink(table, key, rows):
+    async def sink(cfg, rows):
         saved.extend(rows)
         return len(rows)
 

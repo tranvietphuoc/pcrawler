@@ -70,8 +70,8 @@ def _flow(**overrides) -> FlowDefinition:
 def _run(flow, fetcher, **kwargs):
     saved: List[dict] = []
 
-    async def sink(table, key, rows):
-        assert table == "products" and key == "sku"
+    async def sink(cfg, rows):
+        assert cfg.table_name == "products" and cfg.unique_key == "sku"
         saved.extend(rows)
         return len(rows)
 

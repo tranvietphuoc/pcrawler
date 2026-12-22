@@ -1,6 +1,7 @@
 """CRUD, preview and run endpoints for user-defined crawler flows."""
 
 import asyncio
+import logging
 import os
 from datetime import datetime
 from typing import List
@@ -22,6 +23,7 @@ from app.flow.service import (
 from app.flow.schema import FetchConfig, FlowDefinition, FlowUpsert, PreviewRequest, RenderRequest
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 PREVIEW_TIMEOUT_S = int(os.getenv("FLOW_PREVIEW_TIMEOUT_S", "120"))
 EXECUTION_HISTORY_LIMIT = 50
@@ -116,6 +118,31 @@ async def notify_test(body: NotifyTestRequest):
     return {"ok": ok, "status_code": status_code, "error": error}
 
 
+@router.get("/templates")
+def list_templates():
+    """Ready-made flows from config/flows/*.json for the 'new flow' gallery."""
+    import glob
+    import json
+
+    from app.flow.schema import FlowUpsert
+
+    templates = []
+    for path in sorted(glob.glob(os.path.join("config", "flows", "*.json"))):
+        try:
+            with open(path, encoding="utf-8") as f:
+                body = FlowUpsert.model_validate(json.load(f))
+        except Exception as e:  # a broken template must not break the gallery
+            logger.warning(f"[templates] skipping {path}: {e}")
+            continue
+        templates.append({
+            "key": os.path.splitext(os.path.basename(path))[0],
+            "name": body.name,
+            "description": body.description,
+            "definition": body.definition.model_dump(mode="json"),
+        })
+    return templates
+
+
 @router.get("/{flow_id}")
 def get_flow(flow_id: int):
     with SessionLocal() as db:
@@ -172,6 +199,10 @@ def list_flow_executions(flow_id: int):
 async def preview_flow(body: PreviewRequest):
     """Run the flow with small caps and without writing to the database."""
     logs: List[str] = []
+    from app.database.data_service import DataService
+    from app.database.models import DATABASE_URL
+    from app.flow.runtime import make_table_reader
+
     engine = FlowEngine(
         body.definition,
         EngineFetcher(polite=False),
@@ -179,6 +210,7 @@ async def preview_flow(body: PreviewRequest):
         log=logs.append,
         limits=body.limits,
         collect_records=True,
+        table_reader=make_table_reader(DataService(DATABASE_URL)),
     )
     try:
         result = await asyncio.wait_for(engine.run(), timeout=PREVIEW_TIMEOUT_S)
