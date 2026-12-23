@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import List, Dict, Any, Optional
+import asyncio
 import uuid
 import logging
 from datetime import datetime, timedelta
@@ -12,11 +13,19 @@ from app.engine.yaml_parser import YAMLConfigParser
 from app.database.data_service import DataService, IDENTIFIER_PATTERN
 from app.database.models import Execution, SessionLocal, DATABASE_URL
 from app.worker import run_dynamic_batch_crawl_task, _update_queue_tables
+from app.flow.service import mark_execution_failed, set_execution_task_id
 from app.engine.utils.proxy_manager import proxy_manager
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+# Blocking DB work runs in a thread so async endpoints don't stall the event loop
+def _create_execution(execution_id: str, workflow_id: str, logs: list) -> None:
+    with SessionLocal() as db:
+        db.add(Execution(id=execution_id, workflow_id=workflow_id, status="queued", logs=logs))
+        db.commit()
 
 ALLOWED_ID_FILE_EXTENSIONS = (".txt", ".csv")
 BATCH_STALE_MINUTES = int(os.getenv("BATCH_STALE_MINUTES", "150"))
@@ -119,7 +128,7 @@ async def start_yaml_crawl(request: YAMLCrawlRequest):
 
     # Ensure dynamic table exists
     try:
-        data_service.ensure_table_exists(table_name, schema=db_schema)
+        await asyncio.to_thread(data_service.ensure_table_exists, table_name, schema=db_schema)
     except Exception as e:
         logger.error(f"Failed to ensure dynamic table '{table_name}': {e}")
         raise HTTPException(
@@ -135,28 +144,14 @@ async def start_yaml_crawl(request: YAMLCrawlRequest):
 
     # Create execution record
     execution_id = str(uuid.uuid4())
-    db = SessionLocal()
-    try:
-        execution = Execution(
-            id=execution_id,
-            workflow_id=f"yaml-crawl-{request.target_name}",
-            status="queued",
-        )
-        execution.logs = [
-            {
-                "timestamp": datetime.utcnow().isoformat(),
-                "level": "info",
-                "message": f"Started crawl for target {request.target_name} using YAML config.",
-                "metadata": {
-                    "table_name": table_name,
-                    "total_urls": len(urls),
-                },
-            }
-        ]
-        db.add(execution)
-        db.commit()
-    finally:
-        db.close()
+    await asyncio.to_thread(_create_execution, execution_id, f"yaml-crawl-{request.target_name}", [
+        {
+            "timestamp": datetime.utcnow().isoformat(),
+            "level": "info",
+            "message": f"Started crawl for target {request.target_name} using YAML config.",
+            "metadata": {"table_name": table_name, "total_urls": len(urls)},
+        }
+    ])
 
     # Build crawl config
     crawl_config = {
@@ -186,15 +181,7 @@ async def start_yaml_crawl(request: YAMLCrawlRequest):
             flush_size=flush_size,
             stage=request.stage,
         )
-
-        db = SessionLocal()
-        try:
-            exec_obj = db.query(Execution).filter(Execution.id == execution_id).first()
-            if exec_obj:
-                exec_obj.task_id = task.task_id
-                db.commit()
-        finally:
-            db.close()
+        await asyncio.to_thread(set_execution_task_id, execution_id, task.task_id)
 
         return {
             "status": "success",
@@ -205,15 +192,7 @@ async def start_yaml_crawl(request: YAMLCrawlRequest):
         }
     except Exception as e:
         logger.error(f"Failed to queue Taskiq task: {e}")
-        db = SessionLocal()
-        try:
-            exec_obj = db.query(Execution).filter(Execution.id == execution_id).first()
-            if exec_obj:
-                exec_obj.status = "failed"
-                exec_obj.error = f"Failed to queue Taskiq task: {str(e)}"
-                db.commit()
-        finally:
-            db.close()
+        await asyncio.to_thread(mark_execution_failed, execution_id, f"Failed to queue Taskiq task: {e}")
 
         raise HTTPException(
             status_code=500,
@@ -249,33 +228,20 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
     if request.llm_prompt:
         crawl_config["llm_prompt"] = request.llm_prompt
 
-    db = SessionLocal()
-    try:
-        execution = Execution(
-            id=execution_id,
-            workflow_id=request.workflow_id or "dynamic-crawl",
-            status="queued",
-        )
-
-        execution.logs = [
-            {
-                "timestamp": datetime.utcnow().isoformat(),
-                "level": "info",
-                "message": f"Started crawl for table {request.table_name}",
-                "metadata": {
-                    "table_name": request.table_name,
-                    "url_pattern": request.url_pattern,
-                    "total_urls": len(request.ids),
-                    "batch_size": request.batch_size,
-                    "max_concurrent": request.max_concurrent,
-                },
-            }
-        ]
-
-        db.add(execution)
-        db.commit()
-    finally:
-        db.close()
+    await asyncio.to_thread(_create_execution, execution_id, request.workflow_id or "dynamic-crawl", [
+        {
+            "timestamp": datetime.utcnow().isoformat(),
+            "level": "info",
+            "message": f"Started crawl for table {request.table_name}",
+            "metadata": {
+                "table_name": request.table_name,
+                "url_pattern": request.url_pattern,
+                "total_urls": len(request.ids),
+                "batch_size": request.batch_size,
+                "max_concurrent": request.max_concurrent,
+            },
+        }
+    ])
 
     urls = [request.url_pattern.replace("{id}", str(id_val)) for id_val in request.ids]
 
@@ -289,24 +255,9 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
             max_concurrent=request.max_concurrent,
             stage=request.stage,
         )
-        db = SessionLocal()
-        try:
-            exec_obj = db.query(Execution).filter(Execution.id == execution_id).first()
-            if exec_obj:
-                exec_obj.task_id = task.task_id
-                db.commit()
-        finally:
-            db.close()
+        await asyncio.to_thread(set_execution_task_id, execution_id, task.task_id)
     except Exception as e:
-        db = SessionLocal()
-        try:
-            execution = db.query(Execution).filter(Execution.id == execution_id).first()
-            if execution:
-                execution.status = "failed"
-                execution.error = str(e)
-                db.commit()
-        finally:
-            db.close()
+        await asyncio.to_thread(mark_execution_failed, execution_id, str(e))
 
         raise HTTPException(status_code=500, detail=f"Failed to queue task: {str(e)}")
 
@@ -369,7 +320,7 @@ async def start_extraction(request: ExtractRequest):
 
 
 @router.get("/status/{execution_id}")
-async def get_crawl_status(execution_id: str):
+def get_crawl_status(execution_id: str):
     """
     Get status of a running or completed crawl
     """
@@ -430,7 +381,7 @@ async def get_crawl_status(execution_id: str):
 
 
 @router.get("/results/{execution_id}")
-async def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0):
+def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0):
     """
     Get crawl results from the execution's table
     """
@@ -475,7 +426,7 @@ async def get_crawl_results(execution_id: str, limit: int = 100, offset: int = 0
 
 
 @router.get("/load-ids")
-async def load_ids_from_file(
+def load_ids_from_file(
     file_name: str = "", limit: Optional[int] = None, offset: int = 0
 ):
     """
@@ -526,7 +477,7 @@ async def load_ids_from_file(
 
 
 @router.post("/load-ids")
-async def load_ids_from_file_post(request: dict):
+def load_ids_from_file_post(request: dict):
     """
     Load IDs from a text file (POST method)
     """
@@ -534,11 +485,11 @@ async def load_ids_from_file_post(request: dict):
     limit = request.get("limit")
     offset = request.get("offset", 0)
 
-    return await load_ids_from_file(file_name=file_name, limit=limit, offset=offset)
+    return load_ids_from_file(file_name=file_name, limit=limit, offset=offset)
 
 
 @router.get("/health")
-async def crawl_health():
+def crawl_health():
     """
     Health check for Crawl module
     """
@@ -564,13 +515,13 @@ async def crawl_health():
 
 
 @router.get("/proxy/stats")
-async def get_proxy_stats():
+def get_proxy_stats():
     """Get proxy pool statistics"""
     return proxy_manager.get_stats()
 
 
 @router.post("/proxy/reload")
-async def reload_proxies(request: dict = None):
+def reload_proxies(request: dict = None):
     """Reload proxy list at runtime"""
     if request and request.get("proxies"):
         proxy_manager.load_from_list(request["proxies"])
@@ -594,24 +545,30 @@ async def reload_proxies(request: dict = None):
     return proxy_manager.get_stats()
 
 
-@router.post("/crawl/batch-auto")
-async def crawl_batch_auto(request: BatchAutoRequest):
-    """
-    Auto-crawl next pending batch from database queue
-    """
-    table_name = request.table_name
-    batch_size = request.batch_size
-    url_pattern = request.url_pattern
-    selectors = request.selectors
-    enrich_google = request.enrich_google
-    enrich_website = request.enrich_website
-    max_concurrent = request.max_concurrent
-    wait_after = request.wait_after
-    timeout = request.timeout
-    use_proxy_rotation = request.use_proxy_rotation
+# Defaults for Zalo OA pages when batch-auto is called without selectors
+ZALO_DEFAULT_SELECTORS = {
+    "company_name": [
+        "h1", ".main__name", "h1.main__name", ".oa-name", ".profile-name",
+        "meta[property='og:title']", "title",
+    ],
+    "business_type": [".main__profile-type", ".profile-type"],
+    "phone": [".profile__list-item a[href^='tel:']", "a[href^='tel:']", ".za-profile-phone a"],
+    "website": [
+        ".profile__list-item a[href^='http']:not([href^='tel:'])",
+        ".profile__list-item a[href^='https']",
+        "a[href^='http']:not([href^='tel:'])",
+    ],
+    "description": ["div.profile__description", ".description", "meta[property='og:description']"],
+    "zalo_link": ["meta[property='og:url']", "link[rel='canonical']"],
+}
 
-    db = SessionLocal()
-    try:
+
+def _claim_next_batch(request: BatchAutoRequest) -> dict:
+    """
+    Recover stale claims and atomically claim the next pending batch.
+    Returns {"response": ...} when there is nothing to start, else the claim.
+    """
+    with SessionLocal() as db:
         # Must exceed the broker redelivery window, or a slow-but-alive batch is
         # handed out a second time.
         stale_cutoff = datetime.utcnow() - timedelta(minutes=BATCH_STALE_MINUTES)
@@ -628,9 +585,7 @@ async def crawl_batch_auto(request: BatchAutoRequest):
             {"cutoff": stale_cutoff},
         ).rowcount
         if recovered:
-            logger.warning(
-                f"[batch-auto] Recovered {recovered} stuck items back to pending"
-            )
+            logger.warning(f"[batch-auto] Recovered {recovered} stuck items back to pending")
         db.commit()
 
         execution_id = str(uuid.uuid4())
@@ -656,7 +611,7 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                 SELECT 1 FROM crawl_queue WHERE status = 'processing'
             )
         """),
-            {"exec_id": execution_id, "batch_size": batch_size},
+            {"exec_id": execution_id, "batch_size": request.batch_size},
         ).rowcount
         db.commit()
 
@@ -665,18 +620,18 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                 text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'processing'")
             ).scalar()
             if processing_count:
-                return {
+                return {"response": {
                     "status": "processing",
                     "message": f"A batch is still running ({processing_count} items processing). Skipping.",
                     "processing_count": processing_count,
-                }
-            return {
+                }}
+            return {"response": {
                 "status": "completed",
                 "message": "All batches have been processed",
                 "total_ids": db.execute(text("SELECT COUNT(*) FROM crawl_queue")).scalar(),
                 "completed": db.execute(text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'completed'")).scalar(),
                 "failed": db.execute(text("SELECT COUNT(*) FROM crawl_queue WHERE status = 'failed'")).scalar(),
-            }
+            }}
 
         rows = db.execute(
             text("""
@@ -697,148 +652,110 @@ async def crawl_batch_auto(request: BatchAutoRequest):
                 last_updated = CURRENT_TIMESTAMP
             WHERE table_name = :table_name
         """),
-            {"batch_num": batch_number, "table_name": table_name},
+            {"batch_num": batch_number, "table_name": request.table_name},
         )
-        db.commit()
-
-        urls = [url_pattern.replace("{id}", str(id_val)) for id_val in ids]
-
-        if selectors is None:
-            selectors = {
-                "company_name": [
-                    "h1",
-                    ".main__name",
-                    "h1.main__name",
-                    ".oa-name",
-                    ".profile-name",
-                    "meta[property='og:title']",
-                    "title",
-                ],
-                "business_type": [".main__profile-type", ".profile-type"],
-                "phone": [
-                    ".profile__list-item a[href^='tel:']",
-                    "a[href^='tel:']",
-                    ".za-profile-phone a",
-                ],
-                "website": [
-                    ".profile__list-item a[href^='http']:not([href^='tel:'])",
-                    ".profile__list-item a[href^='https']",
-                    "a[href^='http']:not([href^='tel:'])",
-                ],
-                "description": [
-                    "div.profile__description",
-                    ".description",
-                    "meta[property='og:description']",
-                ],
-                "zalo_link": ["meta[property='og:url']", "link[rel='canonical']"],
-            }
-
-        crawl_config = {
-            "table_name": table_name,
-            "url_pattern": url_pattern,
-            "ids": ids,
-            "selectors": selectors,
-            "extraction_strategy": "lxml",
-            "enrich_website": enrich_website,
-            "enrich_google": enrich_google,
-            "batch_size": batch_size,
-            "max_concurrent": max_concurrent,
-            "wait_after": wait_after,
-            "extract_emails": True,
-            "extract_phones": True,
-            "use_llm": False,
-            "timeout": timeout,
-            "use_proxy_rotation": use_proxy_rotation,
-        }
-
-        execution = Execution(
+        db.add(Execution(
             id=execution_id,
+            workflow_id=f"batch-auto:{request.table_name}",
             status="queued",
-            logs=[
-                {
-                    "message": f"Batch {batch_number} queued with {len(ids)} IDs",
-                    "metadata": {"batch_number": batch_number},
-                }
-            ],
+            logs=[{
+                "message": f"Batch {batch_number} queued with {len(ids)} IDs",
+                "metadata": {"batch_number": batch_number, "table_name": request.table_name},
+            }],
             started_at=datetime.utcnow(),
-        )
-        db.add(execution)
+        ))
         db.commit()
+    return {"execution_id": execution_id, "ids": ids, "batch_number": batch_number}
 
-        try:
-            task = await run_dynamic_batch_crawl_task.kiq(
-                exec_id=execution_id,
-                urls=urls,
-                ids=ids,
-                crawl_config=crawl_config,
-                batch_size=batch_size,
-                max_concurrent=max_concurrent,
-            )
-        except Exception as e:
-            # Release the claim, otherwise the queue is blocked until stale recovery
-            db.rollback()
-            db.execute(
-                text("""
-                UPDATE crawl_queue
-                SET status = 'pending', execution_id = NULL, started_at = NULL
-                WHERE execution_id = :exec_id
-            """),
-                {"exec_id": execution_id},
-            )
-            execution.status = "failed"
-            execution.error = f"Failed to queue task: {e}"
-            db.commit()
-            raise
 
-        progress = db.execute(
+def _release_claim(execution_id: str, error: str) -> None:
+    """Undo a claim whose task could not be queued, so the queue isn't blocked until stale recovery."""
+    with SessionLocal() as db:
+        db.execute(
             text("""
-            SELECT
-                total_ids,
-                total_batches,
-                completed_batches,
-                failed_batches,
-                current_batch
+            UPDATE crawl_queue
+            SET status = 'pending', execution_id = NULL, started_at = NULL
+            WHERE execution_id = :exec_id
+        """),
+            {"exec_id": execution_id},
+        )
+        db.commit()
+    mark_execution_failed(execution_id, error)
+
+
+def _batch_progress(table_name: str):
+    with SessionLocal() as db:
+        return db.execute(
+            text("""
+            SELECT total_ids, total_batches, completed_batches, failed_batches, current_batch
             FROM batch_progress
             WHERE table_name = :table_name
         """),
             {"table_name": table_name},
         ).fetchone()
 
-        try:
-            execution = db.query(Execution).filter(Execution.id == execution_id).first()
-            if execution:
-                execution.task_id = task.task_id
-                db.commit()
-        except Exception:
-            pass
 
-        return {
-            "status": "started",
-            "execution_id": execution_id,
-            "batch_number": batch_number,
-            "ids_count": len(ids),
-            "taskiq_task_id": task.task_id,
-            "progress": {
-                "current_batch": batch_number,
-                "total_batches": progress[1] if progress else 0,
-                "completed_batches": progress[2] if progress else 0,
-                "failed_batches": progress[3] if progress else 0,
-                "progress_percent": round(
-                    (progress[2] / progress[1] * 100)
-                    if progress and progress[1] > 0
-                    else 0,
-                    1,
-                ),
-            },
-        }
-
+@router.post("/crawl/batch-auto")
+async def crawl_batch_auto(request: BatchAutoRequest):
+    """
+    Auto-crawl next pending batch from database queue
+    """
+    try:
+        claim = await asyncio.to_thread(_claim_next_batch, request)
     except Exception as e:
-        db.rollback()
-        raise HTTPException(
-            status_code=500, detail=f"Failed to start batch crawl: {str(e)}"
+        raise HTTPException(status_code=500, detail=f"Failed to start batch crawl: {e}")
+    if "response" in claim:
+        return claim["response"]
+
+    execution_id, ids, batch_number = claim["execution_id"], claim["ids"], claim["batch_number"]
+    crawl_config = {
+        "table_name": request.table_name,
+        "url_pattern": request.url_pattern,
+        "ids": ids,
+        "selectors": request.selectors if request.selectors is not None else ZALO_DEFAULT_SELECTORS,
+        "extraction_strategy": "lxml",
+        "enrich_website": request.enrich_website,
+        "enrich_google": request.enrich_google,
+        "batch_size": request.batch_size,
+        "max_concurrent": request.max_concurrent,
+        "wait_after": request.wait_after,
+        "extract_emails": True,
+        "extract_phones": True,
+        "use_llm": False,
+        "timeout": request.timeout,
+        "use_proxy_rotation": request.use_proxy_rotation,
+    }
+    try:
+        task = await run_dynamic_batch_crawl_task.kiq(
+            exec_id=execution_id,
+            urls=[request.url_pattern.replace("{id}", str(i)) for i in ids],
+            ids=ids,
+            crawl_config=crawl_config,
+            batch_size=request.batch_size,
+            max_concurrent=request.max_concurrent,
         )
-    finally:
-        db.close()
+    except Exception as e:
+        await asyncio.to_thread(_release_claim, execution_id, f"Failed to queue task: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to start batch crawl: {e}")
+
+    await asyncio.to_thread(set_execution_task_id, execution_id, task.task_id)
+    progress = await asyncio.to_thread(_batch_progress, request.table_name)
+    return {
+        "status": "started",
+        "execution_id": execution_id,
+        "batch_number": batch_number,
+        "ids_count": len(ids),
+        "taskiq_task_id": task.task_id,
+        "progress": {
+            "current_batch": batch_number,
+            "total_batches": progress[1] if progress else 0,
+            "completed_batches": progress[2] if progress else 0,
+            "failed_batches": progress[3] if progress else 0,
+            "progress_percent": round(
+                (progress[2] / progress[1] * 100) if progress and progress[1] > 0 else 0, 1
+            ),
+        },
+    }
 
 
 @router.post("/update-queue-status/{execution_id}")
