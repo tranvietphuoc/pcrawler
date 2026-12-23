@@ -1,144 +1,47 @@
 """
-PCrawler - Simple Crawl DAG
-Author: PCrawler Team
-Description: Basic crawl using PCrawler API
+PCrawler - run a saved flow and wait for it.
+
+Trigger with config: {"flow_id": 1, "timeout_s": 3600}
+Flows are built in the PCrawler UI; scheduling can also be done there (cron on
+the flow). Use this DAG when the crawl must be part of a larger Airflow pipeline.
 """
+
+from datetime import datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.python import PythonOperator
-from airflow.providers.http.operators.http import SimpleHttpOperator
-from airflow.providers.http.sensors.http import HttpSensor
-from datetime import datetime, timedelta
-import json
-import time
+
+from pcrawler_client import PCrawlerClient, PCrawlerError
 
 default_args = {
-    'owner': 'pcrawler',
-    'depends_on_past': False,
-    'email_on_failure': False,
-    'email_on_retry': False,
-    'retries': 3,
-    'retry_delay': timedelta(minutes=5),
+    "owner": "pcrawler",
+    "retries": 1,
+    "retry_delay": timedelta(minutes=5),
 }
 
+
+def run_flow(**context):
+    conf = context["dag_run"].conf or {}
+    if "flow_id" not in conf:
+        raise PCrawlerError('trigger with config {"flow_id": <id>}')
+    client = PCrawlerClient()
+    execution_id = client.run_flow(int(conf["flow_id"]))
+    status = client.wait(execution_id, timeout_s=int(conf.get("timeout_s", 3600)))
+    print(f"execution {execution_id}: {status['status']}")
+    for line in status.get("logs", [])[-20:]:
+        print(line)
+    if status["status"] == "failed":
+        raise PCrawlerError(f"flow run failed: {status.get('error')}")
+    return {"execution_id": execution_id, "status": status["status"]}
+
+
 with DAG(
-    'pcrawler_simple_crawl',
+    "pcrawler_simple_crawl",
     default_args=default_args,
-    description='Simple crawl with PCrawler',
-    schedule_interval=None,  # Manual trigger
+    description="Run a PCrawler flow and wait for completion",
+    schedule=None,
     start_date=datetime(2025, 1, 1),
     catchup=False,
-    tags=['pcrawler', 'crawl', 'simple'],
+    tags=["pcrawler"],
 ) as dag:
-
-    # Task 1: Health Check
-    health_check = HttpSensor(
-        task_id='health_check',
-        http_conn_id='pcrawler_api',
-        endpoint='/n8n/health',
-        request_params={},
-        response_check=lambda response: response.json().get('status') == 'healthy',
-        poke_interval=30,
-        timeout=120,
-    )
-
-    # Task 2: Start Crawl
-    start_crawl = SimpleHttpOperator(
-        task_id='start_crawl',
-        http_conn_id='pcrawler_api',
-        endpoint='/n8n/crawl',
-        method='POST',
-        headers={'Content-Type': 'application/json'},
-        data=json.dumps({
-            'url': '{{ dag_run.conf.get("url", "https://example.com") }}',
-            'steps': ['fetch', 'parse'],
-            'config': {
-                'selectors': {
-                    'title': 'h1',
-                    'description': 'p',
-                }
-            }
-        }),
-        response_filter=lambda response: response.json(),
-        log_response=True,
-    )
-
-    # Task 3: Wait and Check Status
-    def check_crawl_status(**context):
-        import requests
-
-        # Get execution_id from previous task
-        ti = context['task_instance']
-        crawl_response = ti.xcom_pull(task_ids='start_crawl')
-        exec_id = crawl_response['execution_id']
-
-        print(f"Checking status for execution: {exec_id}")
-
-        # Poll for completion (max 10 minutes)
-        max_attempts = 60
-        for attempt in range(max_attempts):
-            response = requests.get(f'http://api:8000/n8n/status/{exec_id}')
-            status_data = response.json()
-            status = status_data['status']
-            progress = status_data.get('progress', 0)
-
-            print(f"Attempt {attempt + 1}/{max_attempts}: Status={status}, Progress={progress}%")
-
-            if status == 'completed':
-                print(f"Crawl completed successfully!")
-                return exec_id
-            elif status == 'failed':
-                error = status_data.get('error', 'Unknown error')
-                raise Exception(f"Crawl failed: {error}")
-
-            time.sleep(10)  # Wait 10 seconds before next check
-
-        raise Exception(f"Timeout waiting for crawl completion after {max_attempts * 10} seconds")
-
-    check_status = PythonOperator(
-        task_id='check_status',
-        python_callable=check_crawl_status,
-        provide_context=True,
-    )
-
-    # Task 4: Get Results
-    get_results = SimpleHttpOperator(
-        task_id='get_results',
-        http_conn_id='pcrawler_api',
-        endpoint='/n8n/results/{{ task_instance.xcom_pull(task_ids="check_status") }}',
-        method='GET',
-        response_filter=lambda response: response.json(),
-        log_response=True,
-    )
-
-    # Task 5: Process Results
-    def process_results(**context):
-        ti = context['task_instance']
-        results = ti.xcom_pull(task_ids='get_results')
-
-        items = results.get('items', [])
-        count = results.get('count', 0)
-
-        print(f"Processed {count} items")
-        print(f"Results: {json.dumps(results, indent=2)}")
-
-        # Here you can add custom processing logic:
-        # - Save to database
-        # - Send to external API
-        # - Generate reports
-        # - etc.
-
-        return {
-            'status': 'success',
-            'items_count': count,
-            'execution_id': results.get('execution_id')
-        }
-
-    process = PythonOperator(
-        task_id='process_results',
-        python_callable=process_results,
-        provide_context=True,
-    )
-
-    # Define task dependencies
-    health_check >> start_crawl >> check_status >> get_results >> process
+    PythonOperator(task_id="run_flow", python_callable=run_flow)
