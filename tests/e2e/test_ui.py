@@ -12,6 +12,7 @@ import csv
 import io
 import re
 
+import pytest
 from openpyxl import load_workbook
 from playwright.sync_api import Locator, Page, expect
 
@@ -385,6 +386,46 @@ def test_data_page_search_and_controls(page: Page):
 
 
 # --------------------------------------------------------------- 6. cleanup
+
+
+def test_notify_email_form_sends_and_persists(page: Page):
+    """Requires SMTP on the cluster pointing at Mailpit (tests/e2e/README.md)."""
+    import json as _json
+    import urllib.request
+
+    def mailpit(path, method="GET"):
+        req = urllib.request.Request(f"http://localhost:8025{path}", method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                body = r.read()
+                return _json.loads(body) if method == "GET" else {}
+        except OSError:
+            return None
+
+    if mailpit("/api/v1/messages") is None:
+        pytest.skip("Mailpit not running on localhost:8025")
+    mailpit("/api/v1/messages", "DELETE")
+
+    flow_id = create_flow(page, "E2E UI notify")
+    panel = inspector(page)
+    panel.get_by_role("tab", name="Thông báo").click()
+    panel.get_by_text("Gửi thông báo", exact=True).click()
+    expect(panel.locator(".callout")).to_contain_text("Cần ít nhất một kênh")
+    field_input(panel, "Email người nhận").fill("ops@test.local\nnot-an-email")
+    expect(panel.locator(".callout")).to_contain_text("not-an-email")
+    expect(panel.get_by_role("button", name="Gửi thử email")).to_be_disabled()
+    field_input(panel, "Email người nhận").fill("ops@test.local")
+    panel.get_by_role("button", name="Gửi thử email").click()
+    expect(toast(page, "Đã gửi email")).to_be_visible()
+    subjects = [m["Subject"] for m in mailpit("/api/v1/messages")["messages"]]
+    assert "PCrawler: test notification" in subjects
+
+    page.keyboard.press("Control+s")
+    expect(toast(page, "Đã lưu")).to_be_visible()
+    page.reload()
+    inspector(page).get_by_role("tab", name="Thông báo").click()
+    expect(field_input(inspector(page), "Email người nhận")).to_have_value("ops@test.local")
+    assert flow_id > 0
 
 
 def test_cleanup_created_flows(page: Page):

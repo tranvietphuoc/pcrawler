@@ -294,7 +294,8 @@ export type NotifyEvent = 'failed' | 'completed' | 'no_records'
 export const NOTIFY_EVENTS: readonly NotifyEvent[] = ['failed', 'completed', 'no_records']
 
 export interface NotifyConfig {
-  webhook_url: string
+  webhook_url: string | null
+  email_to: string[]
   on: NotifyEvent[]
 }
 
@@ -386,6 +387,7 @@ export interface FlowMeta {
   schedule_timezone: string
   llm_enabled: boolean
   secrets: string[]
+  email_enabled: boolean
 }
 
 export interface NotifyTestResult {

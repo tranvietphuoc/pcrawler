@@ -570,6 +570,7 @@ function Editor({ flowId }: { flowId: number }) {
               onScheduleChange={setSchedule}
               timezone={meta?.schedule_timezone ?? null}
               secrets={meta?.secrets ?? []}
+              emailEnabled={meta?.email_enabled ?? false}
               pick={pick}
             />
           )}

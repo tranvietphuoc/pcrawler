@@ -227,3 +227,59 @@ def test_notify_payload_text(status, saved, errors, icon, phrase):
     p = build_payload("f", 1, "e", status, saved, errors)
     assert p["text"].startswith(icon) and phrase in p["text"]
     assert p["no_records"] == (status != "failed" and saved == 0)
+
+
+def test_notify_config_channels():
+    from pydantic import ValidationError
+
+    from app.flow.schema import NotifyConfig
+
+    assert NotifyConfig(email_to=["ops@x.vn"]).webhook_url is None
+    assert NotifyConfig(webhook_url="", email_to=["a@b.co"]).webhook_url is None
+    with pytest.raises(ValidationError, match="webhook_url and/or"):
+        NotifyConfig(webhook_url=None, email_to=[])
+    with pytest.raises(ValidationError, match="invalid email"):
+        NotifyConfig(email_to=["not-an-email"])
+
+
+def test_send_email_uses_smtp_settings(monkeypatch):
+    import smtplib
+
+    from app.flow import notify
+
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            sent["server"] = (host, port)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self, context):
+            sent["tls"] = True
+
+        def login(self, user, password):
+            sent["login"] = (user, password)
+
+        def send_message(self, msg):
+            sent["msg"] = msg
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    for k, v in {"SMTP_HOST": "smtp.x", "SMTP_PORT": "2525", "SMTP_USER": "u", "SMTP_PASSWORD": "p",
+                 "SMTP_FROM": "bot@x.vn", "SMTP_SECURITY": "starttls"}.items():
+        monkeypatch.setenv(k, v)
+
+    payload = notify.build_payload("Shop", 1, "ex-1", "failed", 0, 3)
+    ok, err = asyncio.run(notify.send_email(["a@x.vn", "b@x.vn"], payload))
+    assert ok and err is None
+    assert sent["server"] == ("smtp.x", 2525) and sent["tls"] and sent["login"] == ("u", "p")
+    assert sent["msg"]["To"] == "a@x.vn, b@x.vn" and sent["msg"]["Subject"].startswith("❌")
+    assert "execution_id: ex-1" in sent["msg"].get_content()
+
+    monkeypatch.delenv("SMTP_HOST")
+    ok, err = asyncio.run(notify.send_email(["a@x.vn"], payload))
+    assert not ok and "not configured" in err

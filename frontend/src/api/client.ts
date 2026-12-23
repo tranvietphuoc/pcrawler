@@ -127,8 +127,8 @@ export const api = {
     request<PreviewResult>('POST', '/flows/preview', { definition, limits }),
   render: (url: string, render: 'static' | 'browser', waitAfterMs: number, actions: BrowserAction[]) =>
     request<RenderResult>('POST', '/flows/render', { url, render, wait_after_ms: waitAfterMs, actions }),
-  notifyTest: (webhookUrl: string) =>
-    request<NotifyTestResult>('POST', '/flows/notify-test', { webhook_url: webhookUrl }),
+  notifyTest: (target: { webhook_url: string } | { email_to: string }) =>
+    request<NotifyTestResult>('POST', '/flows/notify-test', target),
   runFlow: (id: number) => request<{ execution_id: string; status: string }>('POST', `/flows/${id}/run`),
   listExecutions: (id: number) => request<ExecutionSummary[]>('GET', `/flows/${id}/executions`),
   executionStatus: (executionId: string) => request<ExecutionStatus>('GET', `/crawl/status/${executionId}`),

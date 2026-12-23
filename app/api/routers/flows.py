@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
@@ -93,6 +93,7 @@ def validate_flow(body: ValidateRequest):
 
 @router.get("/meta")
 def flows_meta():
+    from app.flow.notify import email_enabled
     from app.llm.service import llm_available
     from app.flow.secrets import available_secret_names
     from app.tasks.scheduler import SCHEDULE_TIMEZONE
@@ -101,19 +102,27 @@ def flows_meta():
         "schedule_timezone": SCHEDULE_TIMEZONE,
         "llm_enabled": llm_available(),
         "secrets": available_secret_names(),  # names only, never values
+        "email_enabled": email_enabled(),
     }
 
 
 class NotifyTestRequest(BaseModel):
-    webhook_url: str = Field(pattern=r"^https?://")
+    webhook_url: Optional[str] = Field(None, pattern=r"^https?://")
+    email_to: Optional[str] = Field(None, max_length=200)
 
 
 @router.post("/notify-test")
 async def notify_test(body: NotifyTestRequest):
-    from app.flow.notify import build_payload, send_webhook
+    """Send a test message to one channel (webhook_url or email_to)."""
+    from app.flow.notify import build_payload, send_email, send_webhook
 
-    payload = build_payload("test", None, "test", "completed", 0, 0)
+    payload = build_payload("test", None, "test", "completed", 1, 0)
     payload["text"] = "PCrawler: test notification"
+    if body.email_to:
+        ok, error = await send_email([body.email_to], payload)
+        return {"ok": ok, "status_code": None, "error": error}
+    if not body.webhook_url:
+        raise HTTPException(status_code=422, detail="webhook_url or email_to is required")
     ok, status_code, error = await send_webhook(body.webhook_url, payload)
     return {"ok": ok, "status_code": status_code, "error": error}
 

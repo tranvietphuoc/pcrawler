@@ -21,6 +21,13 @@ x-python-base: &python-base
     - LLM_API_KEY=${LLM_API_KEY:-}
     - LLM_MODEL=${LLM_MODEL:-}
     - PCRAWLER_SECRET_KEY=${PCRAWLER_SECRET_KEY:-}
+    # Email notifications (flows choose recipients). SMTP_SECURITY: starttls | ssl | none
+    - SMTP_HOST=${SMTP_HOST:-}
+    - SMTP_PORT=${SMTP_PORT:-587}
+    - SMTP_USER=${SMTP_USER:-}
+    - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+    - SMTP_FROM=${SMTP_FROM:-}
+    - SMTP_SECURITY=${SMTP_SECURITY:-starttls}
     # Local development/testing only: lets flows fetch private addresses
     - FLOW_ALLOW_PRIVATE_URLS=${FLOW_ALLOW_PRIVATE_URLS:-false}
   # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env

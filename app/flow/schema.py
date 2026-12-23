@@ -13,7 +13,7 @@ Items travel along edges. An item is {url, html, record}:
 
 from typing import Annotated, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.database.data_service import IDENTIFIER_PATTERN
 
@@ -470,10 +470,29 @@ class SessionConfig(BaseModel):
 
 
 class NotifyConfig(BaseModel):
-    webhook_url: str = Field(pattern=r"^https?://")
+    """Run notifications: webhook (Slack/Discord/n8n style) and/or email via server SMTP."""
+
+    webhook_url: Optional[str] = Field(None, pattern=r"^https?://")
+    email_to: List[str] = Field(default_factory=list, max_length=20)
     on: List[Literal["failed", "completed", "no_records"]] = Field(
         default_factory=lambda: ["failed", "no_records"]
     )
+
+    @field_validator("webhook_url", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @model_validator(mode="after")
+    def _channels(self):
+        import re
+
+        if not self.webhook_url and not self.email_to:
+            raise ValueError("notify needs a webhook_url and/or at least one email_to address")
+        for addr in self.email_to:
+            if not re.fullmatch(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+", addr):
+                raise ValueError(f"invalid email address {addr!r}")
+        return self
 
 
 class FlowSettings(BaseModel):

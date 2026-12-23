@@ -145,7 +145,7 @@ export function defaultSession(): SessionConfig {
 }
 
 export function defaultNotify(): NotifyConfig {
-  return { webhook_url: '', on: ['failed', 'no_records'] }
+  return { webhook_url: null, email_to: [], on: ['failed', 'no_records'] }
 }
 
 export function emptyDefinition(): FlowDefinition {

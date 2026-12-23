@@ -488,7 +488,7 @@ async def run_flow_task(
         return {"status": "skipped", "reason": "already finished"}
     update_execution_status(exec_id, "running")
 
-    from app.flow.notify import build_payload, events_for, send_webhook
+    from app.flow.notify import build_payload, events_for, send_email, send_webhook
 
     notify_cfg = (definition.get("settings") or {}).get("notify")
 
@@ -496,8 +496,12 @@ async def run_flow_task(
         if not notify_cfg or not events_for(status, saved) & set(notify_cfg.get("on", [])):
             return
         payload = build_payload(flow_name, flow_id, exec_id, status, saved, errors)
-        ok, code, err = await send_webhook(notify_cfg["webhook_url"], payload)
-        log(f"[notify] webhook {'sent' if ok else 'failed'} ({code or err})")
+        if notify_cfg.get("webhook_url"):
+            ok, code, err = await send_webhook(notify_cfg["webhook_url"], payload)
+            log(f"[notify] webhook {'sent' if ok else 'failed'} ({code or err})")
+        if notify_cfg.get("email_to"):
+            ok, err = await send_email(notify_cfg["email_to"], payload)
+            log(f"[notify] email {'sent' if ok else 'failed'}" + (f" ({err})" if err else ""))
 
     collected_logs: List[str] = []
     last_flush = [0]

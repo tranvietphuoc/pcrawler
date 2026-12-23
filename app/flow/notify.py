@@ -56,3 +56,67 @@ def build_payload(flow_name: str, flow_id, execution_id: str, status: str, saved
         "errors": errors,
         "no_records": no_records,
     }
+
+
+# ---------------------------------------------------------------------- email
+# SMTP comes from the server environment; flows only choose recipients.
+
+
+def smtp_settings() -> dict:
+    import os
+
+    return {
+        "host": os.getenv("SMTP_HOST", ""),
+        "port": int(os.getenv("SMTP_PORT", "587")),
+        "user": os.getenv("SMTP_USER", ""),
+        "password": os.getenv("SMTP_PASSWORD", ""),
+        "sender": os.getenv("SMTP_FROM", "") or os.getenv("SMTP_USER", ""),
+        # starttls (587), ssl (465) or none (local relays / test servers)
+        "security": os.getenv("SMTP_SECURITY", "starttls").lower(),
+    }
+
+
+def email_enabled() -> bool:
+    cfg = smtp_settings()
+    return bool(cfg["host"] and cfg["sender"])
+
+
+def _send_email_sync(recipients: list, subject: str, body: str) -> None:
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
+    cfg = smtp_settings()
+    msg = EmailMessage()
+    msg["From"] = cfg["sender"]
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = subject
+    msg.set_content(body)
+
+    context = ssl.create_default_context()
+    if cfg["security"] == "ssl":
+        server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=NOTIFY_TIMEOUT_S, context=context)
+    else:
+        server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=NOTIFY_TIMEOUT_S)
+    with server:
+        if cfg["security"] == "starttls":
+            server.starttls(context=context)
+        if cfg["user"]:
+            server.login(cfg["user"], cfg["password"])
+        server.send_message(msg)
+
+
+async def send_email(recipients: list, payload: dict) -> Tuple[bool, Optional[str]]:
+    import asyncio
+
+    if not email_enabled():
+        return False, "SMTP is not configured on the server (SMTP_HOST, SMTP_FROM)"
+    subject = payload["text"].split(" (execution")[0]
+    lines = [payload["text"], ""]
+    lines += [f"{k}: {payload[k]}" for k in ("flow_name", "status", "saved", "errors", "execution_id")]
+    try:
+        await asyncio.to_thread(_send_email_sync, recipients, subject, "\n".join(lines))
+        return True, None
+    except Exception as e:  # notification failures must never fail the run
+        logger.warning(f"[Notify] email failed: {e}")
+        return False, str(e)

@@ -52,6 +52,7 @@ interface FlowSettingsPanelProps {
   onScheduleChange: (value: ScheduleValue) => void
   timezone: string | null
   secrets: string[]
+  emailEnabled: boolean
   pick: PickFn
 }
 
@@ -100,7 +101,9 @@ export function FlowSettingsPanel(props: FlowSettingsPanelProps) {
         {tab === 'session' && (
           <SessionForm value={settings.session} secrets={props.secrets} pick={props.pick} onChange={(session) => onChange({ ...settings, session })} />
         )}
-        {tab === 'notify' && <NotifyForm value={settings.notify} onChange={(notify) => onChange({ ...settings, notify })} />}
+        {tab === 'notify' && (
+          <NotifyForm value={settings.notify} emailEnabled={props.emailEnabled} onChange={(notify) => onChange({ ...settings, notify })} />
+        )}
       </div>
     </div>
   )
@@ -241,33 +244,65 @@ const EVENT_LABELS: Record<NotifyEvent, string> = {
   no_records: 'Khi không lấy được bản ghi nào',
 }
 
-function NotifyForm({ value, onChange }: { value: NotifyConfig | null; onChange: (v: NotifyConfig | null) => void }) {
-  const toast = useToast()
-  const [testing, setTesting] = useState(false)
-  const validUrl = value !== null && /^https?:\/\/.+/.test(value.webhook_url)
+const EMAIL_RE = /^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$/
 
-  const sendTest = async (url: string) => {
-    setTesting(true)
-    const res = await attempt(api.notifyTest(url))
-    setTesting(false)
+function NotifyForm({
+  value,
+  emailEnabled,
+  onChange,
+}: {
+  value: NotifyConfig | null
+  emailEnabled: boolean
+  onChange: (v: NotifyConfig | null) => void
+}) {
+  const toast = useToast()
+  const [testing, setTesting] = useState<'webhook' | 'email' | null>(null)
+  // Flows saved before email support have no email_to
+  const emails = value?.email_to ?? []
+  const webhook = value?.webhook_url ?? ''
+  const validUrl = /^https?:\/\/.+/.test(webhook)
+  const invalidEmails = emails.filter((e) => !EMAIL_RE.test(e))
+  const noChannel = value !== null && !webhook && emails.length === 0
+
+  const sendTest = async (channel: 'webhook' | 'email') => {
+    setTesting(channel)
+    const res = await attempt(api.notifyTest(channel === 'webhook' ? { webhook_url: webhook } : { email_to: emails[0] }))
+    setTesting(null)
     if (!res.ok) toast.error(res.error)
-    else if (res.value.ok) toast.success(`Đã gửi (HTTP ${res.value.status_code ?? '?'})`)
+    else if (res.value.ok) toast.success(channel === 'email' ? `Đã gửi email tới ${emails[0]}` : `Đã gửi (HTTP ${res.value.status_code ?? '?'})`)
     else toast.error(res.value.error ?? `HTTP ${res.value.status_code ?? '?'}`)
   }
 
   return (
-    <Section title="Webhook thông báo">
-      <Switch label="Gửi thông báo" hint="Payload JSON có trường `text` (tương thích Slack/Discord)" checked={value !== null} onChange={(on) => onChange(on ? defaultNotify() : null)} />
+    <Section title="Thông báo">
+      <Switch label="Gửi thông báo" hint="Qua webhook (JSON có trường `text`, tương thích Slack/Discord/n8n) và/hoặc email" checked={value !== null} onChange={(on) => onChange(on ? defaultNotify() : null)} />
       {value && (
         <>
           <TextInput
             label="Webhook URL"
             value={value.webhook_url}
             mono
-            placeholder="https://hooks.slack.com/services/..."
-            error={value.webhook_url && !validUrl ? 'Cần URL http(s)' : null}
-            onChange={(webhook_url) => onChange({ ...value, webhook_url: webhook_url ?? '' })}
+            nullable
+            placeholder="https://hooks.slack.com/services/... (để trống nếu chỉ dùng email)"
+            error={webhook && !validUrl ? 'Cần URL http(s)' : null}
+            onChange={(webhook_url) => onChange({ ...value, webhook_url })}
           />
+          <TextArea
+            label="Email người nhận"
+            hint="Mỗi dòng một địa chỉ. Gửi qua SMTP cấu hình trên server."
+            rows={3}
+            mono
+            value={emails.join('\n')}
+            placeholder="ops@company.com"
+            onChange={(text) =>
+              onChange({ ...value, email_to: (text ?? '').split(/[\n,;]/).map((e) => e.trim()).filter(Boolean) })
+            }
+          />
+          {invalidEmails.length > 0 && <Callout tone="danger">Email không hợp lệ: {invalidEmails.join(', ')}</Callout>}
+          {emails.length > 0 && !emailEnabled && (
+            <Callout tone="warning">Server chưa cấu hình SMTP (SMTP_HOST, SMTP_FROM) nên email sẽ không được gửi.</Callout>
+          )}
+          {noChannel && <Callout tone="warning">Cần ít nhất một kênh: webhook URL hoặc email.</Callout>}
           <Field label="Gửi khi" group>
             <div className="stack-xs">
               {NOTIFY_EVENTS.map((event) => (
@@ -280,9 +315,19 @@ function NotifyForm({ value, onChange }: { value: NotifyConfig | null; onChange:
               ))}
             </div>
           </Field>
-          <Button icon={Send} disabled={!validUrl} loading={testing} onClick={() => void sendTest(value.webhook_url)}>
-            Gửi thử
-          </Button>
+          <div className="row-gap">
+            <Button icon={Send} disabled={!validUrl} loading={testing === 'webhook'} onClick={() => void sendTest('webhook')}>
+              Gửi thử webhook
+            </Button>
+            <Button
+              icon={Send}
+              disabled={emails.length === 0 || invalidEmails.length > 0 || !emailEnabled}
+              loading={testing === 'email'}
+              onClick={() => void sendTest('email')}
+            >
+              Gửi thử email
+            </Button>
+          </div>
         </>
       )}
     </Section>
