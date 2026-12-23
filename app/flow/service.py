@@ -1,11 +1,12 @@
 """Flow execution bookkeeping shared by the API (manual runs) and the scheduler."""
 
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from app.database.models import CrawlerFlow, Execution, SessionLocal
 from app.flow.schema import FlowDefinition
+from app.timeutil import utcnow
 
 ACTIVE_STATUSES = ("queued", "running")
 
@@ -20,7 +21,7 @@ def flow_workflow_id(flow_id: int) -> str:
 
 def has_active_execution(flow_id: int, stale_after: timedelta) -> bool:
     """True if a recent queued/running execution exists (older ones are presumed dead)."""
-    cutoff = datetime.utcnow() - stale_after
+    cutoff = utcnow() - stale_after
     with SessionLocal() as db:
         return (
             db.query(Execution)
@@ -62,7 +63,7 @@ def mark_execution_failed(execution_id: str, error: str) -> None:
         if execution:
             execution.status = "failed"
             execution.error = error
-            execution.completed_at = datetime.utcnow()
+            execution.completed_at = utcnow()
             db.commit()
 
 

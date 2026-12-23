@@ -5,7 +5,7 @@ from typing import List, Dict, Any, Optional
 import asyncio
 import uuid
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 import os
 from sqlalchemy import text
 
@@ -15,6 +15,7 @@ from app.database.models import Execution, SessionLocal, DATABASE_URL
 from app.worker import run_dynamic_batch_crawl_task, _update_queue_tables
 from app.flow.service import mark_execution_failed, set_execution_task_id
 from app.engine.utils.proxy_manager import proxy_manager
+from app.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -146,7 +147,7 @@ async def start_yaml_crawl(request: YAMLCrawlRequest):
     execution_id = str(uuid.uuid4())
     await asyncio.to_thread(_create_execution, execution_id, f"yaml-crawl-{request.target_name}", [
         {
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": utcnow().isoformat(),
             "level": "info",
             "message": f"Started crawl for target {request.target_name} using YAML config.",
             "metadata": {"table_name": table_name, "total_urls": len(urls)},
@@ -230,7 +231,7 @@ async def start_dynamic_crawl(request: DynamicCrawlRequest):
 
     await asyncio.to_thread(_create_execution, execution_id, request.workflow_id or "dynamic-crawl", [
         {
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": utcnow().isoformat(),
             "level": "info",
             "message": f"Started crawl for table {request.table_name}",
             "metadata": {
@@ -571,7 +572,7 @@ def _claim_next_batch(request: BatchAutoRequest) -> dict:
     with SessionLocal() as db:
         # Must exceed the broker redelivery window, or a slow-but-alive batch is
         # handed out a second time.
-        stale_cutoff = datetime.utcnow() - timedelta(minutes=BATCH_STALE_MINUTES)
+        stale_cutoff = utcnow() - timedelta(minutes=BATCH_STALE_MINUTES)
         recovered = db.execute(
             text("""
             UPDATE crawl_queue
@@ -662,7 +663,7 @@ def _claim_next_batch(request: BatchAutoRequest) -> dict:
                 "message": f"Batch {batch_number} queued with {len(ids)} IDs",
                 "metadata": {"batch_number": batch_number, "table_name": request.table_name},
             }],
-            started_at=datetime.utcnow(),
+            started_at=utcnow(),
         ))
         db.commit()
     return {"execution_id": execution_id, "ids": ids, "batch_number": batch_number}

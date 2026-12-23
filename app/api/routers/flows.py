@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import os
-from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -21,6 +20,7 @@ from app.flow.service import (
     set_execution_task_id,
 )
 from app.flow.schema import FetchConfig, FlowDefinition, FlowUpsert, PreviewRequest, RenderRequest
+from app.timeutil import utcnow
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -167,7 +167,7 @@ def update_flow(flow_id: int, body: FlowUpsert):
         flow.definition = body.definition.model_dump(mode="json")
         flow.schedule = body.schedule
         flow.schedule_enabled = body.schedule_enabled
-        flow.updated_at = datetime.utcnow()
+        flow.updated_at = utcnow()
         db.commit()
         db.refresh(flow)
         return _full(flow)

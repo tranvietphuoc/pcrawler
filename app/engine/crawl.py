@@ -27,6 +27,7 @@ import logging
 import httpx
 import hashlib
 import redis
+from app.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +518,7 @@ async def parse_html_content(
             data.update(enriched)
 
     data["source_url"] = url
-    data["crawled_at"] = datetime.utcnow().isoformat()
+    data["crawled_at"] = utcnow().isoformat()
 
     return data
 

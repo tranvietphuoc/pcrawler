@@ -1,5 +1,4 @@
 from sqlalchemy import (
-    create_engine,
     Column,
     String,
     Integer,
@@ -12,8 +11,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import sessionmaker
-from datetime import datetime
 import os
+from app.timeutil import utcnow
 
 Base = declarative_base()
 
@@ -28,7 +27,7 @@ class Execution(Base):
     task_id = Column(String, nullable=True)
     status = Column(String, default="pending")  # pending, queued, running, completed, failed, cancelled
     logs = Column(JSON, default=list)
-    started_at = Column(DateTime, default=datetime.utcnow)
+    started_at = Column(DateTime, default=utcnow)
     completed_at = Column(DateTime, nullable=True)
     error = Column(Text, nullable=True)
 
@@ -44,7 +43,7 @@ class CrawlQueue(Base):
     status = Column(String(20), default="pending")  # pending, processing, completed, failed
     execution_id = Column(String(100), nullable=True)
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
     retry_count = Column(Integer, default=0)
@@ -63,7 +62,7 @@ class BatchProgress(Base):
     failed_batches = Column(Integer, default=0)
     current_batch = Column(Integer, default=0)
     started_at = Column(DateTime, nullable=True)
-    last_updated = Column(DateTime, default=datetime.utcnow)
+    last_updated = Column(DateTime, default=utcnow)
     estimated_completion = Column(DateTime, nullable=True)
 
 
@@ -77,7 +76,7 @@ class RawPage(Base):
     storage_path = Column(String(500), nullable=False)
     status = Column(String(50), default="pending")  # pending, processed, failed
     error_message = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     processed_at = Column(DateTime, nullable=True)
 
 
@@ -92,8 +91,8 @@ class CrawlerFlow(Base):
     definition = Column(JSON, nullable=False)
     schedule = Column(String(100), nullable=True)  # 5-field cron
     schedule_enabled = Column(Boolean, nullable=False, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class LlmConnection(Base):
@@ -112,8 +111,8 @@ class LlmConnection(Base):
     # databases (NOT NULL column) keep accepting inserts.
     prices = Column(JSON, nullable=False, default=dict)
     is_default = Column(Boolean, nullable=False, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class LlmUsage(Base):
@@ -122,7 +121,7 @@ class LlmUsage(Base):
     __tablename__ = "llm_usage"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=utcnow, index=True)
     kind = Column(String(20), nullable=False)  # run | preview | legacy
     flow_id = Column(Integer, nullable=True, index=True)
     execution_id = Column(String(100), nullable=True, index=True)

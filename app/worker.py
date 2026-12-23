@@ -11,6 +11,7 @@ from app.tasks.dependencies import get_browser_service, get_httpx_client, get_da
 from app.engine.crawl import crawl_url, crawl_list_page, download_url, parse_html_content
 from app.database.models import Execution, SessionLocal
 from app.database.data_service import DataService
+from app.timeutil import utcnow
 
 # Redis URL for PubSub (for live logs streaming)
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
@@ -82,7 +83,7 @@ def update_execution_status(exec_id, status, error=None, logs=None):
             if logs:
                 execution.logs = _trim_logs(logs)
             if status in ["completed", "completed_with_errors", "failed"]:
-                execution.completed_at = datetime.utcnow()
+                execution.completed_at = utcnow()
             db.commit()
     except Exception as e:
         print(f"Error updating DB for execution {exec_id}: {e}")

@@ -2,7 +2,7 @@
 
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import func
@@ -11,6 +11,7 @@ from app.database.models import LlmConnection, LlmUsage, SessionLocal
 from app.llm.base import LlmClient, TokenUsage
 from app.llm.crypto import decrypt, encrypt, mask
 from app.llm.providers import PROVIDERS
+from app.timeutil import utcnow
 
 # Legacy env configuration, used when no connection exists in the database
 ENV_BASE_URL = os.getenv("LLM_BASE_URL") or None
@@ -212,7 +213,7 @@ def save_usage(kind: str, entries: List[dict], flow_id: Optional[int] = None,
 
 def usage_report(days: int = 30, flow_id: Optional[int] = None,
                  execution_id: Optional[str] = None) -> dict:
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
     with SessionLocal() as db:
         q = db.query(LlmUsage).filter(LlmUsage.created_at >= since)
         if flow_id is not None:

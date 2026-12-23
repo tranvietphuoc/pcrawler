@@ -1,5 +1,6 @@
 # app/api/main.py
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,27 +11,27 @@ from app.tasks.broker import broker
 # Comma-separated list, e.g. "http://localhost:5678,https://n8n.example.com"
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    import asyncio
+
+    from app.database.models import init_db
+
+    await asyncio.to_thread(init_db)
+    # Taskiq broker in the API process is used as a client (to enqueue tasks)
+    if not broker.is_worker_process:
+        await broker.startup()
+    yield
+    if not broker.is_worker_process:
+        await broker.shutdown()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="PCrawler API",
     description="Crawler Orchestration Platform",
     version="2.0.0",
 )
-
-
-@app.on_event("startup")
-async def startup_event():
-    from app.database.models import init_db
-
-    init_db()
-    # Startup Taskiq broker in API process (for client/result capabilities)
-    if not broker.is_worker_process:
-        await broker.startup()
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    if not broker.is_worker_process:
-        await broker.shutdown()
 
 
 # Configure CORS

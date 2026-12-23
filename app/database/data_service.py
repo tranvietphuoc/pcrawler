@@ -49,10 +49,21 @@ def _filter_valid_keys(data: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in data.items() if is_valid_identifier(k)}
 
 
+def _register_sqlite_datetime_adapter() -> None:
+    """Explicit replacement for sqlite3's default datetime adapter (deprecated in 3.12).
+    Same text format, so stored values and comparisons with CURRENT_TIMESTAMP are unchanged."""
+    import sqlite3
+    from datetime import date, datetime
+
+    sqlite3.register_adapter(datetime, lambda v: v.isoformat(" "))
+    sqlite3.register_adapter(date, lambda v: v.isoformat())
+
+
 def get_engine(db_url: str):
     """One engine (and connection pool) per DB URL per process."""
     if db_url not in _engines:
         if db_url.startswith("sqlite"):
+            _register_sqlite_datetime_adapter()
             engine = create_engine(db_url, connect_args={"check_same_thread": False})
             _enable_sqlite_wal(engine)
         else:
