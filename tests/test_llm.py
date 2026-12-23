@@ -13,7 +13,6 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.llm.base import GenerationOptions, OutputSpec, TokenUsage, json_schema_for, parse_json_text  # noqa: E402
-from app.llm.service import compute_cost  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -47,10 +46,10 @@ def test_encrypt_roundtrip_and_key_file_permissions():
 
 def test_connection_api_never_returns_key(client):
     body = {"name": "Claude", "provider": "anthropic", "api_key": "sk-ant-SECRET-9999",
-            "default_model": "claude-opus-5-5",
-            "prices": {"claude-opus-5-5": {"input_per_mtok": 4, "output_per_mtok": 20}}}
+            "default_model": "claude-opus-5-5"}
     created = client.post("/llm/connections", json=body).json()
     assert created["has_api_key"] and created["is_default"]  # first one becomes default
+    assert created["reports_cost"] is False and "prices" not in created
     assert "SECRET" not in str(created) and created["api_key_hint"] == "sk-…9999"
     assert "SECRET" not in client.get("/llm/connections").text
 
@@ -98,10 +97,21 @@ def test_test_endpoint_reports_errors(client, monkeypatch):
 # ------------------------------------------------------------- cost/usage
 
 
-def test_compute_cost():
-    prices = {"m": {"input_per_mtok": 4, "output_per_mtok": 20, "cache_read_per_mtok": 0.4}}
-    assert compute_cost(prices, "m", TokenUsage(1_000_000, 500_000, 1_000_000)) == 4 + 10 + 0.4
-    assert compute_cost(prices, "other", TokenUsage(10, 10)) is None
+def test_cost_only_when_provider_reports_it():
+    from app.llm.openai_compatible import reported_cost
+    from app.llm.service import ResolvedConnection, UsageTracker
+
+    assert reported_cost(SimpleNamespace(cost=0.0012)) == 0.0012  # OpenRouter (USD)
+    assert reported_cost(SimpleNamespace(cost_in_usd_ticks=158500)) == 158500 / 1e10  # xAI
+    assert reported_cost(SimpleNamespace(prompt_tokens=1)) is None  # OpenAI, Groq...
+
+    resolved = ResolvedConnection(1, "openrouter", None, None, "m")
+    tracker = UsageTracker()
+    tracker.record(resolved, "m", TokenUsage(10, 5), 0.001)
+    tracker.record(resolved, "m", TokenUsage(10, 5), 0.002)
+    assert tracker.summary()[0]["cost_usd"] == 0.003
+    tracker.record(resolved, "m", TokenUsage(10, 5), None)  # one call without cost
+    assert tracker.summary()[0]["cost_usd"] is None  # never a partial/estimated total
 
 
 def test_engine_tracks_usage_and_report(client):
@@ -135,13 +145,14 @@ def test_engine_tracks_usage_and_report(client):
     }]
 
     tracker = UsageTracker()
-    resolved = ResolvedConnection(7, "anthropic", None, None, "claude-opus-5-5",
-                                  {"claude-opus-5-5": {"input_per_mtok": 4, "output_per_mtok": 20}})
-    tracker.record(resolved, "claude-opus-5-5", TokenUsage(500_000, 100_000))
+    tracker.record(ResolvedConnection(7, "xai", None, None, "grok-4"), "grok-4", TokenUsage(500_000, 100_000), 1.25)
+    tracker.record(ResolvedConnection(8, "anthropic", None, None, "claude-opus-5-5"), "claude-opus-5-5",
+                   TokenUsage(1000, 10))
     save_usage("run", tracker.summary(), flow_id=42, execution_id="exec-42")
     report = client.get("/llm/usage", params={"flow_id": 42}).json()
-    assert report["totals"]["cost_usd"] == 4.0 and report["totals"]["input_tokens"] == 500_000
-    assert report["by_model"][0]["model"] == "claude-opus-5-5"
+    assert report["totals"]["cost_usd"] == 1.25 and report["totals"]["input_tokens"] == 501_000
+    assert report["totals"]["rows_without_cost"] == 1
+    assert {m["model"] for m in report["by_model"]} == {"grok-4", "claude-opus-5-5"}
 
 
 # ---------------------------------------------------------------- adapters
@@ -214,10 +225,12 @@ def test_openai_compatible_falls_back_when_json_mode_unsupported():
             raise BadRequestError("response_format not supported", response=httpx.Response(400, request=req), body=None)
         msg = SimpleNamespace(content='```json\n{"company": "Grok Inc"}\n```')
         return SimpleNamespace(choices=[SimpleNamespace(message=msg)], model="grok-4",
-                               usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3, prompt_tokens_details=None))
+                               usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3, prompt_tokens_details=None,
+                                                     cost_in_usd_ticks=70_000_000))
 
     c = OpenAICompatibleClient("xai", "k", "https://api.x.ai/v1", "grok-4")
     c._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     out = asyncio.run(c.complete_json("s", "u", OutputSpec(["company"]), GenerationOptions(temperature=0)))
     assert out.data == {"company": "Grok Inc"} and out.usage.input_tokens == 7
+    assert out.cost_usd == 0.007
     assert "response_format" in seen[0] and "response_format" not in seen[1] and seen[1]["temperature"] == 0

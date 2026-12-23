@@ -25,6 +25,9 @@ class LlmResult:
     data: dict
     usage: TokenUsage
     model: str  # model that actually served the request
+    # Billed cost as reported by the provider in the response (OpenRouter, xAI).
+    # None when the provider doesn't report it: we never estimate from price lists.
+    cost_usd: Optional[float] = None
 
 
 @dataclass

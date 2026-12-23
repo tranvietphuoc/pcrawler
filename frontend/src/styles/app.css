@@ -800,9 +800,6 @@ select.input { padding-right: 24px; cursor: pointer; }
 .text-success { color: var(--success); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .list-table.compact td { padding-top: var(--s1); padding-bottom: var(--s1); }
-.prices { display: flex; flex-direction: column; gap: var(--s2); align-items: flex-start; }
-.prices .list-table { width: 100%; }
-.prices .input { min-width: 0; width: 100%; }
 .runs-cost { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); gap: var(--s2); }
 
 .stat-cards {

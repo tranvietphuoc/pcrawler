@@ -153,7 +153,7 @@ class LlmExtractor(BaseExtractor):
             result = await client.complete_json(
                 system, user, OutputSpec(fields=names), GenerationOptions()
             )
-            tracker.record(resolved, result.model, result.usage)
+            tracker.record(resolved, result.model, result.usage, result.cost_usd)
             rows = normalize_llm_output(config, result.data)
             return rows[0] if rows else {}
         except Exception as e:

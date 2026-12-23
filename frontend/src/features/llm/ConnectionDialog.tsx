@@ -7,9 +7,9 @@ import { Callout } from '../../components/ui/Feedback'
 import { Field, Select, Switch, TextInput } from '../../components/ui/form'
 import { Section } from '../../components/ui/Section'
 import { useToast } from '../../components/ui/feedback-context'
-import type { LlmConnection, LlmConnectionBody, LlmModelsResult, LlmProvider, ModelPrice } from '../../types/flow'
+import type { LlmConnection, LlmConnectionBody, LlmModelsResult, LlmProvider } from '../../types/flow'
 import { ModelCombobox } from './ModelCombobox'
-import { PricesEditor } from './PricesEditor'
+import { CostHint } from './CostHint'
 import { forgetModels } from './useLlm'
 
 // Local servers: the base URL is the main setting, not an advanced one
@@ -32,7 +32,6 @@ export function ConnectionDialog({ providers, existing, onClose, onSaved }: Conn
   const [removeKey, setRemoveKey] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [defaultModel, setDefaultModel] = useState<string | null>(existing?.default_model ?? null)
-  const [prices, setPrices] = useState<Record<string, ModelPrice>>(existing?.prices ?? {})
   const [isDefault, setIsDefault] = useState(existing?.is_default ?? false)
   const [test, setTest] = useState<LlmModelsResult | null>(null)
   const [testing, setTesting] = useState(false)
@@ -86,7 +85,6 @@ export function ConnectionDialog({ providers, existing, onClose, onSaved }: Conn
       base_url: baseUrl?.trim() || null,
       api_key: removeKey ? '' : keyTyped ? apiKey : null,
       default_model: defaultModel?.trim() || null,
-      prices,
       is_default: isDefault,
     }
     const res = await attempt(existing ? api.updateLlmConnection(existing.id, body) : api.createLlmConnection(body))
@@ -136,6 +134,7 @@ export function ConnectionDialog({ providers, existing, onClose, onSaved }: Conn
           />
           <TextInput label="Tên kết nối" value={name} placeholder={info?.label} onChange={(v) => setName(v ?? '')} />
         </div>
+        <CostHint reportsCost={Boolean(info?.reports_cost)} />
         {baseUrlPrimary && baseUrlInput}
         <Field
           label={
@@ -191,12 +190,6 @@ export function ConnectionDialog({ providers, existing, onClose, onSaved }: Conn
           hint={test?.ok ? undefined : 'Bấm "Kiểm tra kết nối" để tải danh sách model'}
         />
         <Switch label="Kết nối mặc định" hint="Node LLM Extract không chọn kết nối sẽ dùng kết nối này" checked={isDefault} onChange={setIsDefault} />
-        <Section title="Giá token (để tính chi phí)" defaultOpen={Object.keys(prices).length > 0}>
-          <p className="field-hint block">
-            Giá không được cài sẵn vì thay đổi theo thời gian — nhập theo trang bảng giá của provider (USD / 1 triệu token). Model không có giá sẽ vẫn được đếm token nhưng chi phí hiện "chưa có giá".
-          </p>
-          <PricesEditor value={prices} onChange={setPrices} suggestedModel={defaultModel} />
-        </Section>
         {!baseUrlPrimary && (
           <Section title="Nâng cao" defaultOpen={Boolean(existing?.base_url)}>
             {baseUrlInput}

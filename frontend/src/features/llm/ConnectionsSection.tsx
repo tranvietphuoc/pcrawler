@@ -7,6 +7,7 @@ import { EmptyState, SkeletonRows } from '../../components/ui/Feedback'
 import { useConfirm, useToast } from '../../components/ui/feedback-context'
 import type { LlmConnection, LlmConnectionBody } from '../../types/flow'
 import { ConnectionDialog } from './ConnectionDialog'
+import { CostHint } from './CostHint'
 import { forgetModels, providerLabel, useLlmConnections, useLlmProviders } from './useLlm'
 
 function bodyOf(c: LlmConnection, patch: Partial<LlmConnectionBody>): LlmConnectionBody {
@@ -16,7 +17,6 @@ function bodyOf(c: LlmConnection, patch: Partial<LlmConnectionBody>): LlmConnect
     base_url: c.base_url,
     api_key: null, // keep stored key
     default_model: c.default_model,
-    prices: c.prices,
     is_default: c.is_default,
     ...patch,
   }
@@ -81,7 +81,7 @@ export function ConnectionsSection() {
               <th>Provider</th>
               <th>API key</th>
               <th>Model mặc định</th>
-              <th>Giá</th>
+              <th>Chi phí</th>
               <th />
             </tr>
           </thead>
@@ -99,7 +99,7 @@ export function ConnectionsSection() {
                 </td>
                 <td className="mono">{c.has_api_key ? c.api_key_hint : <span className="muted">không có</span>}</td>
                 <td className="mono">{c.default_model ?? <span className="muted">chưa chọn</span>}</td>
-                <td>{Object.keys(c.prices).length ? `${Object.keys(c.prices).length} model` : <span className="muted">chưa có</span>}</td>
+                <td><CostHint reportsCost={c.reports_cost} /></td>
                 <td className="row-actions">
                   {!c.is_default && <Button size="sm" variant="ghost" icon={Star} title="Đặt làm mặc định" onClick={() => void makeDefault(c)} />}
                   <Button size="sm" variant="ghost" icon={Pencil} title="Sửa" onClick={() => setEditing(c)} />

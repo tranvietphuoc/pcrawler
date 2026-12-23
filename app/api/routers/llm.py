@@ -1,7 +1,7 @@
 """LLM provider connections (encrypted API keys), model discovery, usage/cost reports."""
 
 import asyncio
-from typing import Dict, Optional
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -23,13 +23,6 @@ router = APIRouter()
 TEST_TIMEOUT_S = 30
 
 
-class ModelPrice(BaseModel):
-    input_per_mtok: float = Field(0, ge=0)
-    output_per_mtok: float = Field(0, ge=0)
-    cache_read_per_mtok: Optional[float] = Field(None, ge=0)
-    cache_write_per_mtok: Optional[float] = Field(None, ge=0)
-
-
 class ConnectionBody(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     provider: str
@@ -37,7 +30,6 @@ class ConnectionBody(BaseModel):
     # None = keep the stored key, "" = remove it. Never returned by the API.
     api_key: Optional[str] = Field(None, max_length=500)
     default_model: Optional[str] = Field(None, max_length=200)
-    prices: Dict[str, ModelPrice] = Field(default_factory=dict)
     is_default: bool = False
 
     @field_validator("provider")
@@ -48,9 +40,7 @@ class ConnectionBody(BaseModel):
         return v
 
     def as_fields(self) -> dict:
-        data = self.model_dump()
-        data["prices"] = {m: p.model_dump(exclude_none=True) for m, p in self.prices.items()}
-        return data
+        return self.model_dump()
 
 
 class TestBody(BaseModel):
@@ -90,7 +80,7 @@ def _save(conn: LlmConnection, body: ConnectionBody, db) -> dict:
 @router.post("/connections")
 def create_connection(body: ConnectionBody):
     with SessionLocal() as db:
-        return _save(LlmConnection(prices={}), body, db)
+        return _save(LlmConnection(), body, db)
 
 
 @router.put("/connections/{connection_id}")

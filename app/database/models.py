@@ -108,7 +108,8 @@ class LlmConnection(Base):
     api_key_encrypted = Column(Text, nullable=True)
     api_key_hint = Column(String(20), nullable=True)  # masked, for display
     default_model = Column(String(200), nullable=True)
-    # {"model-id": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cache_read_per_mtok": 0.3}}
+    # Unused: costs come only from provider-reported usage. Kept so existing
+    # databases (NOT NULL column) keep accepting inserts.
     prices = Column(JSON, nullable=False, default=dict)
     is_default = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)

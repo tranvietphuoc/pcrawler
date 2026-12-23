@@ -382,7 +382,7 @@ class FlowEngine:
         except Exception:
             self.llm_usage.record_error(resolved)
             raise
-        self.llm_usage.record(resolved, result.model, result.usage)
+        self.llm_usage.record(resolved, result.model, result.usage, result.cost_usd)
         rows = normalize_llm_output(cfg, result.data)
         return [
             Item(url=item.url, record={**item.record, **row, "source_url": item.url})

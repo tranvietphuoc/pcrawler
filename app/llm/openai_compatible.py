@@ -6,6 +6,20 @@ from typing import List, Optional
 from app.llm.base import GenerationOptions, LlmResult, OutputSpec, TokenUsage, parse_json_text
 
 TIMEOUT_S = 120
+XAI_TICKS_PER_USD = 10_000_000_000  # xAI usage.cost_in_usd_ticks
+
+
+def reported_cost(usage) -> Optional[float]:
+    """Cost the provider put in the response usage, if any (fields are provider extras)."""
+    if usage is None:
+        return None
+    cost = getattr(usage, "cost", None)  # OpenRouter: USD
+    if isinstance(cost, (int, float)):
+        return float(cost)
+    ticks = getattr(usage, "cost_in_usd_ticks", None)  # xAI
+    if isinstance(ticks, (int, float)):
+        return ticks / XAI_TICKS_PER_USD
+    return None
 
 
 class OpenAICompatibleClient:
@@ -52,7 +66,12 @@ class OpenAICompatibleClient:
             details = getattr(response.usage, "prompt_tokens_details", None)
             usage.cache_read_tokens = getattr(details, "cached_tokens", 0) or 0
         text = response.choices[0].message.content if response.choices else ""
-        return LlmResult(data=parse_json_text(text or ""), usage=usage, model=response.model or self.model)
+        return LlmResult(
+            data=parse_json_text(text or ""),
+            usage=usage,
+            model=response.model or self.model,
+            cost_usd=reported_cost(response.usage),
+        )
 
     async def list_models(self) -> List[str]:
         page = await self._client.models.list()

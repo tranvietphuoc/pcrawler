@@ -483,13 +483,8 @@ export interface LlmProvider {
   default_base_url: string | null
   needs_api_key: boolean
   json_mode: boolean
-}
-
-export interface ModelPrice {
-  input_per_mtok: number
-  output_per_mtok: number
-  cache_read_per_mtok?: number | null
-  cache_write_per_mtok?: number | null
+  /** Provider returns the billed cost in each response (OpenRouter, xAI) */
+  reports_cost: boolean
 }
 
 export interface LlmConnection {
@@ -500,7 +495,7 @@ export interface LlmConnection {
   has_api_key: boolean
   api_key_hint: string | null
   default_model: string | null
-  prices: Record<string, ModelPrice>
+  reports_cost: boolean
   is_default: boolean
   updated_at: string | null
 }
@@ -512,7 +507,6 @@ export interface LlmConnectionBody {
   /** null = keep stored key, "" = remove, value = replace */
   api_key: string | null
   default_model: string | null
-  prices: Record<string, ModelPrice>
   is_default: boolean
 }
 
@@ -546,8 +540,9 @@ export interface UsageTotals {
   calls: number
   input_tokens: number
   output_tokens: number
+  /** Sum of provider-reported cost; rows without a reported cost are excluded */
   cost_usd: number
-  unpriced_rows: number
+  rows_without_cost: number
 }
 
 export interface UsageByModel extends UsageTotals {

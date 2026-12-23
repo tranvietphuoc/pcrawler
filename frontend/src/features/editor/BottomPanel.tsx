@@ -135,14 +135,19 @@ function PreviewTab({ preview, loading }: { preview: PreviewResult | null; loadi
 function LlmUsageChip({ usage }: { usage: LlmUsageEntry[] }) {
   const tokens = usage.reduce((sum, u) => sum + u.input_tokens + u.output_tokens, 0)
   const calls = usage.reduce((sum, u) => sum + u.calls, 0)
-  const priced = usage.every((u) => u.cost_usd !== null)
+  // Cost only when every entry carries a provider-reported cost
+  const reported = usage.every((u) => u.cost_usd !== null)
   const cost = usage.reduce((sum, u) => sum + (u.cost_usd ?? 0), 0)
   const detail = usage
-    .map((u) => `${u.model}: ${u.calls} lượt, ${fmtTokens(u.input_tokens)} vào / ${fmtTokens(u.output_tokens)} ra, ${fmtUsd(u.cost_usd)}`)
+    .map(
+      (u) =>
+        `${u.model}: ${u.calls} lượt, ${fmtTokens(u.input_tokens)} vào / ${fmtTokens(u.output_tokens)} ra` +
+        (u.cost_usd !== null ? `, ${fmtUsd(u.cost_usd)}` : ''),
+    )
     .join('\n')
   return (
     <Badge tone="accent" title={detail}>
-      LLM: {calls} lượt · {fmtTokens(tokens)} token · {priced ? fmtUsd(cost) : `${fmtUsd(cost)}+ (có model chưa có giá)`}
+      LLM: {calls} lượt · {fmtTokens(tokens)} token{reported ? ` · ${fmtUsd(cost)}` : ''}
     </Badge>
   )
 }
@@ -249,7 +254,7 @@ function RunsTab({ flowId, tables, refreshKey }: { flowId: number; tables: strin
                 <td>{r.started_at ? new Date(r.started_at).toLocaleString() : ''}</td>
                 <td>{duration(r)}</td>
                 <td className="num">{r.llm_tokens ? fmtTokens(r.llm_tokens) : '—'}</td>
-                <td className="num">{r.llm_tokens ? fmtUsd(r.llm_cost_usd) : '—'}</td>
+                <td className="num">{r.llm_cost_usd !== null && r.llm_cost_usd !== undefined ? fmtUsd(r.llm_cost_usd) : '—'}</td>
                 <td onClick={(e) => e.stopPropagation()}>
                   {tables.map((t) => (
                     <span key={t} className="run-actions">
@@ -291,11 +296,9 @@ function FlowCostSummary({ flowId, refreshKey }: { flowId: number; refreshKey: n
   return (
     <div className="toolbar-row runs-cost">
       <span className="muted">LLM 30 ngày:</span>
-      <strong>{fmtUsd(totals.cost_usd)}</strong>
-      <span className="muted">
-        · {totals.calls} lượt · {fmtTokens(totals.input_tokens + totals.output_tokens)} token
-        {totals.unpriced_rows > 0 && ' · có model chưa có giá'}
-      </span>
+      <strong>{fmtTokens(totals.input_tokens + totals.output_tokens)} token</strong>
+      <span className="muted">· {totals.calls} lượt</span>
+      {totals.cost_usd > 0 && <span className="muted">· {fmtUsd(totals.cost_usd)} (provider báo)</span>}
     </div>
   )
 }

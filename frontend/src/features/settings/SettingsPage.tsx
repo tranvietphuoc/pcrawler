@@ -19,7 +19,7 @@ type SettingsTab = 'general' | 'llm' | 'usage'
 const TABS = [
   { key: 'general', label: 'Chung' },
   { key: 'llm', label: 'Kết nối LLM' },
-  { key: 'usage', label: 'Chi phí LLM' },
+  { key: 'usage', label: 'Sử dụng LLM' },
 ] as const satisfies ReadonlyArray<{ key: SettingsTab; label: string }>
 
 function isTab(value: string | null): value is SettingsTab {

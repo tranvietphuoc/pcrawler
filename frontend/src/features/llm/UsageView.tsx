@@ -10,8 +10,8 @@ const PERIODS = ['7', '30', '90'] as const
 type Period = (typeof PERIODS)[number]
 
 function DayBars({ days }: { days: UsageByDay[] }) {
-  // Bars show cost when any is priced, otherwise total tokens
-  const byCost = days.some((d) => d.cost_usd > 0)
+  // Tokens by default; cost only when every day's calls all reported a cost
+  const byCost = days.length > 0 && days.every((d) => d.rows_without_cost === 0 && d.cost_usd > 0)
   const valueOf = (d: UsageByDay) => (byCost ? d.cost_usd : d.input_tokens + d.output_tokens)
   const max = Math.max(...days.map(valueOf), 0)
   const labelEvery = Math.max(1, Math.ceil(days.length / 15))
@@ -54,6 +54,8 @@ export function UsageView() {
   }, [period])
 
   const t = report?.totals
+  // Show cost only when some provider actually reported one
+  const hasCost = Boolean(t && t.cost_usd > 0)
   return (
     <div className="stack">
       <div className="toolbar-row">
@@ -64,7 +66,7 @@ export function UsageView() {
         !error && <SkeletonRows rows={3} />
       ) : t.calls === 0 ? (
         <EmptyState icon={BarChart3} title="Chưa có lượt gọi LLM">
-          Chi phí được ghi lại sau mỗi lần Preview hoặc Chạy flow có node LLM Extract.
+          Token được ghi lại sau mỗi lần Preview hoặc Chạy flow có node LLM Extract.
         </EmptyState>
       ) : (
         <>
@@ -81,12 +83,18 @@ export function UsageView() {
               <span className="muted">Token ra</span>
               <strong>{fmtTokens(t.output_tokens)}</strong>
             </div>
-            <div className="stat-card">
-              <span className="muted">Chi phí</span>
-              <strong>{fmtUsd(t.cost_usd)}</strong>
-              {t.unpriced_rows > 0 && <span className="field-hint">{t.unpriced_rows} bản ghi chưa có giá</span>}
-            </div>
+            {hasCost && (
+              <div className="stat-card">
+                <span className="muted">Chi phí (provider báo)</span>
+                <strong>{fmtUsd(t.cost_usd)}</strong>
+              </div>
+            )}
           </div>
+          {hasCost && t.rows_without_cost > 0 && (
+            <p className="field-hint block">
+              {t.rows_without_cost} bản ghi từ provider không trả chi phí — chỉ tính token, không cộng vào chi phí.
+            </p>
+          )}
           {report.by_day.length > 0 && <DayBars days={report.by_day} />}
           <table className="list-table">
             <thead>
@@ -96,7 +104,7 @@ export function UsageView() {
                 <th className="num">Lượt gọi</th>
                 <th className="num">Token vào</th>
                 <th className="num">Token ra</th>
-                <th className="num">Chi phí</th>
+                {hasCost && <th className="num">Chi phí (provider báo)</th>}
               </tr>
             </thead>
             <tbody>
@@ -107,10 +115,9 @@ export function UsageView() {
                   <td className="num">{m.calls.toLocaleString()}</td>
                   <td className="num">{fmtTokens(m.input_tokens)}</td>
                   <td className="num">{fmtTokens(m.output_tokens)}</td>
-                  <td className="num">
-                    {fmtUsd(m.cost_usd)}
-                    {m.unpriced_rows > 0 && <span className="field-hint block">chưa có giá</span>}
-                  </td>
+                  {hasCost && (
+                    <td className="num">{m.rows_without_cost === 0 ? fmtUsd(m.cost_usd) : <span className="muted">—</span>}</td>
+                  )}
                 </tr>
               ))}
             </tbody>
