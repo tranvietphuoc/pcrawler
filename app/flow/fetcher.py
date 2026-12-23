@@ -41,6 +41,45 @@ async def ensure_public_url(url: str) -> None:
             raise BlockedURLError(f"URL resolves to a non-public address ({ip}): {url}")
 
 
+async def install_request_guard(context) -> None:
+    """
+    Abort every browser request (page, subresources, XHR/fetch from page scripts,
+    iframes) aimed at a non-public address before it is sent. Playwright does not
+    re-route redirect hops, so the navigation redirect chain is still checked
+    after loading (_check_redirect_chain).
+    """
+    if ALLOW_PRIVATE_URLS:
+        return
+    from urllib.parse import urlparse
+
+    verdicts: Dict[str, bool] = {}  # host -> allowed (per browser context)
+
+    async def guard(route) -> None:
+        url = route.request.url
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            # data:, blob:, about: never leave the browser; anything else is refused
+            if parsed.scheme in ("data", "blob", "about"):
+                await route.continue_()
+            else:
+                await route.abort("blockedbyclient")
+            return
+        host = parsed.hostname or ""
+        if host not in verdicts:
+            try:
+                await ensure_public_url(url)
+                verdicts[host] = True
+            except BlockedURLError:
+                verdicts[host] = False
+        if verdicts[host]:
+            await route.continue_()
+        else:
+            logger.warning(f"[Flow] blocked browser request to non-public address: {url}")
+            await route.abort("blockedbyclient")
+
+    await context.route("**/*", guard)
+
+
 def is_retryable(exc: Exception) -> bool:
     """Transient failures worth retrying: network errors, timeouts, 429 and 5xx."""
     import httpx
@@ -152,6 +191,7 @@ class EngineFetcher:
 
             await ensure_public_url(config.login_url)
             context, page = await browser_service.create_context()
+            await install_request_guard(context)
             try:
                 if cookies:
                     await context.add_cookies(cookies)
@@ -260,6 +300,7 @@ class EngineFetcher:
 
         timeout_ms = config.timeout_s * 1000
         context, page = await browser_service.create_context(proxy=self._proxy(config))
+        await install_request_guard(context)
         from app.flow.secrets import resolve_mapping
 
         extra_headers = {**(self.session.headers if self.session else {}), **resolve_mapping(config.headers)}
