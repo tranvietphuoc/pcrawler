@@ -1,6 +1,6 @@
 """
 Enhanced Extraction Strategies for PCrawler
-Supports: lxml, Crawl4AI, BeautifulSoup, Regex
+Supports: lxml, LLM (any configured provider), Regex
 """
 
 from typing import Dict, Any, List, Optional, Union
@@ -120,89 +120,47 @@ class LxmlExtractor(BaseExtractor):
         return extracted_data
 
 
-class Crawl4AIExtractor(BaseExtractor):
+class LlmExtractor(BaseExtractor):
     """
-    AI-powered extraction using local Llama 8B via LM Studio
-    Server: http://192.168.1.101:4321/v1
+    LLM extraction for the legacy crawl path (use_llm=True), using the default
+    connection from Cài đặt → Kết nối LLM (or LLM_* env). Flows use the
+    llm_extract node instead.
     """
 
     async def extract(self, html_content: str, schema: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Extract company information using local Llama model via OpenAI-compatible API
+        import asyncio
 
-        Args:
-            html_content: Raw HTML content
-            schema: Expected schema with fields to extract
+        from app.flow.extract import page_text
+        from app.flow.llm import build_prompt, normalize_llm_output
+        from app.flow.schema import LlmExtractConfig
+        from app.llm.base import GenerationOptions, OutputSpec
+        from app.llm.service import (
+            UsageTracker, build_client, resolve_connection, save_usage,
+        )
 
-        Returns:
-            Extracted data matching the schema
-        """
+        names = [f.get("name") for f in schema.get("fields", []) if f.get("name")]
+        if not names:
+            return {}
+        config = LlmExtractConfig(
+            instructions="Trích xuất thông tin công ty từ nội dung web.",
+            fields=[{"name": n} for n in names],
+        )
+        tracker = UsageTracker()
         try:
-            from openai import AsyncOpenAI
-            import json
-
-            # Initialize OpenAI client pointing to LM Studio server
-            client = AsyncOpenAI(
-                base_url="http://192.168.1.101:4321/v1",
-                api_key="lm-studio"  # Key giả cho đúng format
+            resolved = await asyncio.to_thread(resolve_connection, None, None)
+            client = build_client(resolved)
+            system, user = build_prompt(config, page_text(html_content), "")
+            result = await client.complete_json(
+                system, user, OutputSpec(fields=names), GenerationOptions()
             )
-
-            # Extract text from HTML (simple clean-up)
-            from lxml import html as lxml_html
-            try:
-                tree = lxml_html.fromstring(html_content)
-                # Get text content, remove excessive whitespace
-                text_content = tree.text_content()
-                text_content = re.sub(r'\s+', ' ', text_content).strip()
-                # Limit to first 4000 chars to avoid context limit
-                text_content = text_content[:4000]
-            except:
-                text_content = html_content[:4000]
-
-            # Build field list from schema
-            fields = schema.get("fields", [])
-            field_names = [f.get("name") for f in fields]
-            field_list = ", ".join(field_names)
-
-            # Build prompt (Vietnamese)
-            prompt = f"""Trích xuất thông tin công ty từ nội dung web sau.
-
-Các trường cần trích xuất: {field_list}
-
-Nội dung web:
-{text_content}
-
-Trả về JSON với các trường đã yêu cầu. Nếu không tìm thấy thông tin, để null."""
-
-            # Call local Llama model via LM Studio
-            response = await client.chat.completions.create(
-                model="meta-llama-3.1-8b-instruct",
-                messages=[
-                    {"role": "system", "content": "Bạn là chuyên gia trích xuất dữ liệu. Trả về JSON."},
-                    {"role": "user", "content": prompt}
-                ],
-                response_format={"type": "json_object"},  # Quan trọng để N8N đọc được
-                temperature=0.1,
-                max_tokens=500
-            )
-
-            # Parse response
-            extracted_text = response.choices[0].message.content.strip()
-
-            # Parse JSON (response_format đảm bảo valid JSON)
-            extracted_data = json.loads(extracted_text)
-
-            logger.info(f"Llama extraction completed: {list(extracted_data.keys())}")
-            return extracted_data
-
-        except ImportError:
-            logger.error("OpenAI library not installed. Install with: pip install openai")
+            tracker.record(resolved, result.model, result.usage, result.cost_usd)
+            rows = normalize_llm_output(config, result.data)
+            return rows[0] if rows else {}
         except Exception as e:
-            logger.error(f"Llama extraction failed: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-
-        return {}
+            logger.error(f"LLM extraction failed: {e}")
+            return {}
+        finally:
+            await asyncio.to_thread(save_usage, "legacy", tracker.summary())
 
 
 class RegexExtractor(BaseExtractor):
@@ -251,7 +209,7 @@ class SmartExtractor:
 
     def __init__(self):
         self.lxml_extractor = LxmlExtractor()
-        self.crawl4ai_extractor = Crawl4AIExtractor()
+        self.llm_extractor = LlmExtractor()
         self.regex_extractor = RegexExtractor()
 
     async def extract(
@@ -265,7 +223,7 @@ class SmartExtractor:
         Config format:
         {
             "lxml_rules": [...],  # lxml rules
-            "crawl4ai_schema": {...},  # Crawl4AI schema
+            "llm_schema": {...},  # LLM fields ("crawl4ai_schema" accepted for old configs)
             "regex_patterns": {...},  # Regex patterns
         }
         """
@@ -279,13 +237,9 @@ class SmartExtractor:
             )
             results.update(lxml_data)
 
-        # Extract with Crawl4AI
-        if "crawl4ai_schema" in config:
-            crawl4ai_data = await self.crawl4ai_extractor.extract(
-                html_content,
-                config["crawl4ai_schema"]
-            )
-            results.update(crawl4ai_data)
+        llm_schema = config.get("llm_schema") or config.get("crawl4ai_schema")
+        if llm_schema:
+            results.update(await self.llm_extractor.extract(html_content, llm_schema))
 
         # Extract with regex (from HTML or extracted text)
         if "regex_patterns" in config:

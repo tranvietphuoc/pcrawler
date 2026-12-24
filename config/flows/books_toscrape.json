@@ -1,0 +1,43 @@
+{
+  "name": "Ví dụ: books.toscrape.com (list → detail, phân trang)",
+  "description": "Crawl danh sách sách, theo link sang trang chi tiết, phân trang 3 trang. Site sandbox dành cho luyện crawl.",
+  "definition": {
+    "settings": {"max_concurrent": 4, "max_items": 100, "delay_ms": 0},
+    "nodes": [
+      {"id": "start_1", "type": "start", "position": {"x": 250, "y": 0},
+       "config": {"urls": ["https://books.toscrape.com/catalogue/page-1.html"]}},
+      {"id": "fetch_list", "type": "fetch", "label": "Trang danh sách", "position": {"x": 250, "y": 120},
+       "config": {"render": "static", "respect_robots": true}},
+      {"id": "paginate_1", "type": "paginate", "position": {"x": 250, "y": 240},
+       "config": {"mode": "next_selector", "next_selector": "li.next a", "max_pages": 3}},
+      {"id": "extract_list", "type": "extract", "label": "Item trong danh sách", "position": {"x": 250, "y": 360},
+       "config": {"item_selector": "article.product_pod", "fields": [
+         {"name": "title", "selector": "h3 a", "attr": "title"},
+         {"name": "detail_url", "selector": "h3 a", "attr": "href"},
+         {"name": "price", "selector": ".price_color", "transforms": [{"type": "number"}]}
+       ]}},
+      {"id": "follow_1", "type": "follow", "position": {"x": 250, "y": 480},
+       "config": {"url_field": "detail_url"}},
+      {"id": "fetch_detail", "type": "fetch", "label": "Trang chi tiết", "position": {"x": 250, "y": 600},
+       "config": {"render": "static"}},
+      {"id": "extract_detail", "type": "extract", "position": {"x": 250, "y": 720},
+       "config": {"fields": [
+         {"name": "upc", "selector": "//th[text()='UPC']/following-sibling::td/text()", "kind": "xpath", "required": true},
+         {"name": "stock", "selector": ".availability", "transforms": [{"type": "number"}]},
+         {"name": "description", "selector": "#product_description + p"},
+         {"name": "category", "selector": ".breadcrumb li:nth-of-type(3) a"}
+       ]}},
+      {"id": "save_1", "type": "save", "position": {"x": 250, "y": 840},
+       "config": {"table_name": "books", "unique_key": "upc"}}
+    ],
+    "edges": [
+      {"source": "start_1", "target": "fetch_list"},
+      {"source": "fetch_list", "target": "paginate_1"},
+      {"source": "paginate_1", "target": "extract_list"},
+      {"source": "extract_list", "target": "follow_1"},
+      {"source": "follow_1", "target": "fetch_detail"},
+      {"source": "fetch_detail", "target": "extract_detail"},
+      {"source": "extract_detail", "target": "save_1"}
+    ]
+  }
+}

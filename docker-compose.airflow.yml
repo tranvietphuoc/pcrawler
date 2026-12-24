@@ -2,7 +2,9 @@
 # Optional heavy workflow orchestration
 #
 # Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d
+#   (needs POSTGRES_PASSWORD in .env; Airflow stores its metadata in the postgres profile)
+#   docker compose --profile postgres -f docker-compose.yml -f docker-compose.airflow.yml up -d
+#   Trigger pcrawler_simple_crawl with {"flow_id": N}; see airflow/dags/*.py docstrings
 #
 # Stop Airflow only:
 #   docker compose -f docker-compose.airflow.yml down
@@ -19,8 +21,8 @@ services:
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:pcrawler@postgres/airflow
-      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:pcrawler@postgres/airflow
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
       - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/1
       - AIRFLOW__CORE__FERNET_KEY=''
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
@@ -28,6 +30,8 @@ services:
       - AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
       - AIRFLOW__WEBSERVER__EXPOSE_CONFIG=true
       - AIRFLOW_CONN_PCRAWLER_API=http://api:8000
+      - PCRAWLER_API_URL=http://api:8000
+      - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
     volumes:
       - ./airflow/dags:/opt/airflow/dags:z
       - ./airflow/logs:/opt/airflow/logs:z
@@ -54,13 +58,15 @@ services:
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:pcrawler@postgres/airflow
-      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:pcrawler@postgres/airflow
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
       - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/1
       - AIRFLOW__CORE__FERNET_KEY=''
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
       - AIRFLOW__CORE__LOAD_EXAMPLES=false
       - AIRFLOW_CONN_PCRAWLER_API=http://api:8000
+      - PCRAWLER_API_URL=http://api:8000
+      - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
     volumes:
       - ./airflow/dags:/opt/airflow/dags:z
       - ./airflow/logs:/opt/airflow/logs:z
@@ -85,13 +91,15 @@ services:
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:pcrawler@postgres/airflow
-      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:pcrawler@postgres/airflow
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
       - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/1
       - AIRFLOW__CORE__FERNET_KEY=''
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
       - AIRFLOW__CORE__LOAD_EXAMPLES=false
       - AIRFLOW_CONN_PCRAWLER_API=http://api:8000
+      - PCRAWLER_API_URL=http://api:8000
+      - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
     volumes:
       - ./airflow/dags:/opt/airflow/dags:z
       - ./airflow/logs:/opt/airflow/logs:z
@@ -117,8 +125,8 @@ services:
     user: "0:0"
     environment:
       - AIRFLOW__CORE__EXECUTOR=CeleryExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:pcrawler@postgres/airflow
-      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:pcrawler@postgres/airflow
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
+      - AIRFLOW__CELERY__RESULT_BACKEND=db+postgresql://pcrawler:${POSTGRES_PASSWORD}@postgres/airflow
       - AIRFLOW__CELERY__BROKER_URL=redis://redis:6379/1
       - AIRFLOW__CORE__FERNET_KEY=''
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
@@ -139,8 +147,8 @@ services:
         mkdir -p /opt/airflow/logs /opt/airflow/dags /opt/airflow/plugins
 
         # Create airflow database if not exists
-        PGPASSWORD=pcrawler psql -h postgres -U pcrawler -tc "SELECT 1 FROM pg_database WHERE datname = 'airflow'" | grep -q 1 || \
-        PGPASSWORD=pcrawler psql -h postgres -U pcrawler -c "CREATE DATABASE airflow"
+        PGPASSWORD=${POSTGRES_PASSWORD} psql -h postgres -U pcrawler -tc "SELECT 1 FROM pg_database WHERE datname = 'airflow'" | grep -q 1 || \
+        PGPASSWORD=${POSTGRES_PASSWORD} psql -h postgres -U pcrawler -c "CREATE DATABASE airflow"
 
         airflow db migrate
         airflow users create --role Admin --username admin --email admin@example.com --firstname Admin --lastname User --password admin || true

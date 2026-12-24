@@ -27,14 +27,23 @@ import logging
 import httpx
 import hashlib
 import redis
+from app.timeutil import utcnow
 
 logger = logging.getLogger(__name__)
 
-# Redis client for caching
-REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/1")
+# Redis client for search-result caching. Kept in a separate DB from the task
+# broker (REDIS_URL, db 0) so cache keys never mix with queue/result keys.
+# Short socket timeouts: these are sync calls inside async code, so a dead
+# Redis must fail fast instead of freezing the worker event loop.
+REDIS_CACHE_URL = os.getenv("REDIS_CACHE_URL", "redis://redis:6379/1")
 try:
-    redis_client = redis.from_url(REDIS_URL, decode_responses=True)
-    logger.info(f"[Cache] Redis connected: {REDIS_URL}")
+    redis_client = redis.from_url(
+        REDIS_CACHE_URL,
+        decode_responses=True,
+        socket_timeout=2,
+        socket_connect_timeout=2,
+    )
+    logger.info(f"[Cache] Redis cache configured: {REDIS_CACHE_URL}")
 except Exception as e:
     logger.warning(f"[Cache] Redis connection failed: {e}")
     redis_client = None
@@ -262,7 +271,7 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
         html: HTML content to parse
         config: Extraction configuration
             {
-                "strategy": "auto",  # auto, lxml, crawl4ai, regex
+                "strategy": "auto",  # auto, lxml, llm, regex
                 "selectors": {
                     "field_name": "css_selector",
                     "field_name": {
@@ -337,13 +346,13 @@ async def parse_page(html: str, config: Dict[str, Any]) -> Dict[str, Any]:
 
         extraction_config["lxml_rules"] = lxml_rules
 
-    # Add Crawl4AI/LLM extraction if enabled
+    # Add LLM extraction if enabled
     if config.get("use_llm"):
         # Build schema for LLM extraction
         schema_def = config.get("schema_def", [])
         if schema_def:
             fields = [{"name": field["name"]} for field in schema_def]
-            extraction_config["crawl4ai_schema"] = {"fields": fields}
+            extraction_config["llm_schema"] = {"fields": fields}
 
     # Add regex patterns
     if config.get("extract_emails"):
@@ -509,7 +518,7 @@ async def parse_html_content(
             data.update(enriched)
 
     data["source_url"] = url
-    data["crawled_at"] = datetime.utcnow().isoformat()
+    data["crawled_at"] = utcnow().isoformat()
 
     return data
 

@@ -1,37 +1,44 @@
 # app/api/main.py
-from fastapi import FastAPI
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routers import data, crawl
+from app.api.routers import data, crawl, flows, llm
+from app.api.security import require_api_key
 from app.tasks.broker import broker
 
+# Comma-separated list, e.g. "http://localhost:5678,https://n8n.example.com"
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    import asyncio
+
+    from app.database.models import init_db
+
+    await asyncio.to_thread(init_db)
+    # Taskiq broker in the API process is used as a client (to enqueue tasks)
+    if not broker.is_worker_process:
+        await broker.startup()
+    yield
+    if not broker.is_worker_process:
+        await broker.shutdown()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="PCrawler API",
     description="Crawler Orchestration Platform",
     version="2.0.0",
 )
 
 
-@app.on_event("startup")
-async def startup_event():
-    from app.database.models import init_db
-
-    init_db()
-    # Startup Taskiq broker in API process (for client/result capabilities)
-    if not broker.is_worker_process:
-        await broker.startup()
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    if not broker.is_worker_process:
-        await broker.shutdown()
-
-
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins for development
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
@@ -49,8 +56,11 @@ except ImportError:
     logging.warning("prometheus_client not installed, /metrics endpoint disabled")
 
 # Include routers
-app.include_router(data.router, prefix="/data", tags=["data"])
-app.include_router(crawl.router, prefix="/crawl", tags=["crawl"])
+protected = [Depends(require_api_key)]
+app.include_router(data.router, prefix="/data", tags=["data"], dependencies=protected)
+app.include_router(crawl.router, prefix="/crawl", tags=["crawl"], dependencies=protected)
+app.include_router(flows.router, prefix="/flows", tags=["flows"], dependencies=protected)
+app.include_router(llm.router, prefix="/llm", tags=["llm"], dependencies=protected)
 
 
 @app.get("/health")

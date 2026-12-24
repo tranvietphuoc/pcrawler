@@ -1,0 +1,33 @@
+{
+  "name": "Mẫu: Crawl cả site theo link (quotes.toscrape.com)",
+  "description": "Tự đi theo link trong cùng domain (độ sâu 2, chỉ trang /tag/), trích nhiều quote mỗi trang, tách tags, khử trùng lặp.",
+  "definition": {
+    "settings": {"max_concurrent": 3, "max_items": 300},
+    "nodes": [
+      {"id": "start_1", "type": "start", "position": {"x": 250, "y": 0},
+       "config": {"urls": ["https://quotes.toscrape.com/"]}},
+      {"id": "fetch_1", "type": "fetch", "position": {"x": 250, "y": 120}, "config": {"render": "static"}},
+      {"id": "discover_1", "type": "discover", "position": {"x": 250, "y": 240},
+       "config": {"include_pattern": "/tag/", "max_depth": 2, "max_pages": 30}},
+      {"id": "extract_1", "type": "extract", "position": {"x": 250, "y": 360},
+       "config": {"item_selector": ".quote", "fields": [
+         {"name": "quote", "selector": ".text", "required": true},
+         {"name": "author", "selector": ".author"},
+         {"name": "tags", "selector": ".tags a.tag", "multiple": true}
+       ]}},
+      {"id": "dedupe_1", "type": "dedupe", "position": {"x": 250, "y": 480}, "config": {"keys": ["quote"]}},
+      {"id": "transform_1", "type": "transform", "position": {"x": 250, "y": 600},
+       "config": {"operations": [{"op": "apply", "field": "tags", "transforms": [{"type": "join", "separator": ", "}]}]}},
+      {"id": "save_1", "type": "save", "position": {"x": 250, "y": 720},
+       "config": {"table_name": "quotes", "unique_key": "quote"}}
+    ],
+    "edges": [
+      {"source": "start_1", "target": "fetch_1"},
+      {"source": "fetch_1", "target": "discover_1"},
+      {"source": "discover_1", "target": "extract_1"},
+      {"source": "extract_1", "target": "dedupe_1"},
+      {"source": "dedupe_1", "target": "transform_1"},
+      {"source": "transform_1", "target": "save_1"}
+    ]
+  }
+}

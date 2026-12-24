@@ -17,8 +17,59 @@ from sqlalchemy import (
 from sqlalchemy.engine import reflection
 from typing import List, Dict, Any, Optional
 import logging
+import re
 
 logger = logging.getLogger(__name__)
+
+# Table/column names are interpolated into raw SQL (DDL and upserts can't be
+# parameterized), so only plain identifiers are accepted.
+IDENTIFIER_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+_IDENTIFIER_RE = re.compile(IDENTIFIER_PATTERN)
+
+_engines: Dict[str, Any] = {}
+
+
+def is_valid_identifier(name: str) -> bool:
+    return isinstance(name, str) and bool(_IDENTIFIER_RE.match(name))
+
+
+def validate_identifier(name: str) -> str:
+    if not is_valid_identifier(name):
+        raise ValueError(
+            f"Invalid identifier {name!r}: use letters, digits, underscore (max 63 chars)"
+        )
+    return name
+
+
+def _filter_valid_keys(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop keys that are not safe column names (e.g. arbitrary LLM output keys)."""
+    invalid = [k for k in data if not is_valid_identifier(k)]
+    if invalid:
+        logger.warning(f"[AutoSchema] Dropping invalid column names: {invalid}")
+    return {k: v for k, v in data.items() if is_valid_identifier(k)}
+
+
+def _register_sqlite_datetime_adapter() -> None:
+    """Explicit replacement for sqlite3's default datetime adapter (deprecated in 3.12).
+    Same text format, so stored values and comparisons with CURRENT_TIMESTAMP are unchanged."""
+    import sqlite3
+    from datetime import date, datetime
+
+    sqlite3.register_adapter(datetime, lambda v: v.isoformat(" "))
+    sqlite3.register_adapter(date, lambda v: v.isoformat())
+
+
+def get_engine(db_url: str):
+    """One engine (and connection pool) per DB URL per process."""
+    if db_url not in _engines:
+        if db_url.startswith("sqlite"):
+            _register_sqlite_datetime_adapter()
+            engine = create_engine(db_url, connect_args={"check_same_thread": False})
+            _enable_sqlite_wal(engine)
+        else:
+            engine = create_engine(db_url, pool_pre_ping=True)
+        _engines[db_url] = engine
+    return _engines[db_url]
 
 
 def _enable_sqlite_wal(engine):
@@ -37,9 +88,7 @@ class DataService:
     RAW_HTML_DIR = "data/raw_html"
 
     def __init__(self, db_url: str):
-        self.engine = create_engine(db_url)
-        if "sqlite" in db_url:
-            _enable_sqlite_wal(self.engine)
+        self.engine = get_engine(db_url)
         self.metadata = MetaData()
 
     def save_raw_html(self, url: str, html: str, execution_id: str) -> str:
@@ -67,10 +116,15 @@ class DataService:
 
         # Register in raw_pages table
         with self.engine.begin() as conn:
+            # Re-download (task redelivery) resets the page instead of duplicating it
             conn.execute(
                 text("""
                 INSERT INTO raw_pages (url, execution_id, storage_path, status, created_at)
                 VALUES (:url, :exec_id, :path, 'pending', CURRENT_TIMESTAMP)
+                ON CONFLICT(execution_id, url) DO UPDATE SET
+                    storage_path = excluded.storage_path,
+                    status = 'pending',
+                    error_message = NULL
                 """),
                 {"url": url, "exec_id": execution_id, "path": file_path},
             )
@@ -99,6 +153,34 @@ class DataService:
                 {"exec_id": execution_id, "limit": limit},
             )
             return [{"id": row[0], "url": row[1], "storage_path": row[2]} for row in result]
+
+    def get_downloaded_urls(self, execution_id: str) -> set:
+        """URLs already saved for an execution, so a redelivered task can resume."""
+        from sqlalchemy import text
+
+        with self.engine.connect() as conn:
+            result = conn.execute(
+                text("SELECT url FROM raw_pages WHERE execution_id = :exec_id"),
+                {"exec_id": execution_id},
+            )
+            return {row[0] for row in result}
+
+    def mark_raw_pages_processed(self, page_ids: List[int]):
+        """Mark many raw pages processed in one transaction."""
+        from sqlalchemy import text
+
+        if not page_ids:
+            return
+        with self.engine.begin() as conn:
+            conn.execute(
+                text("""
+                UPDATE raw_pages
+                SET status = 'processed', error_message = NULL,
+                    processed_at = CURRENT_TIMESTAMP
+                WHERE id = :page_id
+                """),
+                [{"page_id": pid} for pid in page_ids],
+            )
 
     def mark_raw_page_processed(self, page_id: int, error: str = None):
         """Mark a raw page as processed or failed."""
@@ -134,6 +216,9 @@ class DataService:
         Create a new table dynamically.
         schema example: [{"name": "title", "type": "String"}, {"name": "price", "type": "Integer"}]
         """
+        validate_identifier(table_name)
+        for field in schema:
+            validate_identifier(field["name"])
         inspector = inspect(self.engine)
         if inspector.has_table(table_name):
             return False  # Table exists
@@ -209,6 +294,7 @@ class DataService:
         Returns:
             True nếu tạo thành công, False nếu bảng đã tồn tại
         """
+        sample_data = _filter_valid_keys(sample_data)
         inspector = inspect(self.engine)
         if inspector.has_table(table_name):
             logger.warning(f"Table {table_name} already exists")
@@ -217,12 +303,10 @@ class DataService:
         # Infer schema từ sample data
         schema = []
         for key, value in sample_data.items():
-            col_type = "String"  # Default
-
-            if isinstance(value, int):
-                col_type = "Integer"
-            elif isinstance(value, str) and len(value) > 255:
-                col_type = "Text"
+            # Always text: crawled values vary between rows (a field that is "12"
+            # on one page is "12 items" on the next). SQLite tolerates mismatches,
+            # Postgres rejects them, so inferred columns stay untyped.
+            col_type = "Text"
 
             schema.append({"name": key, "type": col_type})
 
@@ -255,6 +339,7 @@ class DataService:
         Returns:
             True nếu bảng tồn tại hoặc được tạo thành công
         """
+        validate_identifier(table_name)
         inspector = inspect(self.engine)
         if inspector.has_table(table_name):
             return True
@@ -313,6 +398,7 @@ class DataService:
         return self.insert_data(table_name, full_data)
 
     def count_rows(self, table_name: str) -> int:
+        validate_identifier(table_name)
         table = Table(table_name, self.metadata, autoload_with=self.engine)
         with self.engine.connect() as conn:
             return conn.execute(select(func.count()).select_from(table)).scalar()
@@ -320,6 +406,7 @@ class DataService:
     def get_data(
         self, table_name: str, limit: int = 100, offset: int = 0
     ) -> List[Dict[str, Any]]:
+        validate_identifier(table_name)
         inspector = inspect(self.engine)
         if not inspector.has_table(table_name):
             return []
@@ -334,6 +421,7 @@ class DataService:
             return [dict(row._mapping) for row in result]
 
     def export_csv_generator(self, table_name: str):
+        validate_identifier(table_name)
         inspector = inspect(self.engine)
         if not inspector.has_table(table_name):
             return
@@ -381,7 +469,7 @@ class DataService:
 
         inspector = inspect(self.engine)
         existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
-        new_keys = data_keys - existing_cols
+        new_keys = {k for k in data_keys - existing_cols if is_valid_identifier(k)}
 
         if new_keys:
             with self.engine.begin() as conn:
@@ -414,12 +502,14 @@ class DataService:
                     )
                 )
         except Exception as e:
-            logger.debug(f"[AutoSchema] Unique index on {column}: {e}")
+            logger.warning(f"[AutoSchema] Unique index on {table_name}.{column} failed: {e}")
 
     def insert_data(self, table_name: str, data: Dict[str, Any]):
         """Insert or update a single row. Uses source_url as dedup key (upsert)."""
         from sqlalchemy import text
 
+        validate_identifier(table_name)
+        data = _filter_valid_keys(data)
         inspector = inspect(self.engine)
         if not inspector.has_table(table_name):
             logger.warning(f"Table {table_name} does not exist. Skipping insert.")
@@ -450,7 +540,7 @@ class DataService:
         if not valid_data:
             return False
 
-        # Use SQLite upsert: INSERT OR REPLACE
+        # Upsert (INSERT ... ON CONFLICT DO UPDATE: SQLite >= 3.24 and Postgres)
         col_names = list(valid_data.keys())
         placeholders = ", ".join([f":{c}" for c in col_names])
         cols_str = ", ".join([f'"{c}"' for c in col_names])
@@ -470,7 +560,9 @@ class DataService:
             conn.execute(text(sql), valid_data)
         return True
 
-    def bulk_insert_data(self, table_name: str, rows: List[Dict[str, Any]]) -> int:
+    def bulk_insert_data(
+        self, table_name: str, rows: List[Dict[str, Any]], unique_key: str = "source_url"
+    ) -> int:
         """
         Insert multiple rows in a single transaction (batch write).
 
@@ -487,6 +579,9 @@ class DataService:
         if not rows:
             return 0
 
+        validate_identifier(table_name)
+        validate_identifier(unique_key)
+        rows = [_filter_valid_keys(row) for row in rows]
         inspector = inspect(self.engine)
         if not inspector.has_table(table_name):
             # Auto-create table from first row
@@ -498,10 +593,10 @@ class DataService:
             all_data_keys.update(row.keys())
         self._auto_add_columns(table_name, all_data_keys)
 
-        # Ensure unique index on source_url for upsert
-        has_source_url = any("source_url" in row for row in rows)
-        if has_source_url:
-            self._ensure_unique_index(table_name, "source_url")
+        # Upsert on unique_key only when every row has it (NULLs never conflict)
+        has_unique_key = all(row.get(unique_key) not in (None, "") for row in rows)
+        if has_unique_key:
+            self._ensure_unique_index(table_name, unique_key)
 
         table = Table(table_name, self.metadata, autoload_with=self.engine)
         col_names = {c.name for c in table.columns}
@@ -533,19 +628,19 @@ class DataService:
                 if key not in row:
                     row[key] = None
 
-        # Use upsert (INSERT OR REPLACE) if source_url exists
+        # Upsert (INSERT ... ON CONFLICT DO UPDATE: SQLite >= 3.24 and Postgres)
         from sqlalchemy import text
 
         col_list = sorted(all_keys)  # consistent column order
         cols_str = ", ".join([f'"{c}"' for c in col_list])
         placeholders = ", ".join([f":{c}" for c in col_list])
-        update_cols = [c for c in col_list if c != "source_url"]
+        update_cols = [c for c in col_list if c != unique_key]
 
-        if has_source_url and update_cols:
+        if has_unique_key and unique_key in col_list and update_cols:
             update_set = ", ".join([f'"{c}" = excluded."{c}"' for c in update_cols])
             sql = (
                 f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders}) '
-                f'ON CONFLICT("source_url") DO UPDATE SET {update_set}'
+                f'ON CONFLICT("{unique_key}") DO UPDATE SET {update_set}'
             )
         else:
             sql = f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders})'

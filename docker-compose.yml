@@ -1,20 +1,43 @@
-services:
-  # Base configuration for all python services
-  x-python-base: &python-base
-    build:
-      context: .
-      target: ${DOCKER_TARGET:-development}
-    volumes:
-      - .:/app:z
-      - ./data:/app/data:z
-    environment:
-      - REDIS_URL=redis://redis:6379/0
-      - DATABASE_URL=sqlite:///./data/crawler_orchestrator.db
-      - C_FORCE_ROOT=true
-      - PREFECT_API_URL=http://prefect:4200/api
-    networks:
-      - pcrawler-network
+# Base configuration for all python services
+x-python-base: &python-base
+  build:
+    context: .
+    target: ${DOCKER_TARGET:-development}
+  volumes:
+    - .:/app:z
+    - ./data:/app/data:z
+  environment:
+    - REDIS_URL=redis://redis:6379/0
+    - REDIS_CACHE_URL=redis://redis:6379/1
+    # Postgres: DATABASE_URL=postgresql+psycopg://pcrawler:${POSTGRES_PASSWORD}@postgres:5432/pcrawler
+    # and `docker compose --profile postgres up -d`
+    - DATABASE_URL=${DATABASE_URL:-sqlite:///./data/crawler_orchestrator.db}
+    - PCRAWLER_API_KEY=${PCRAWLER_API_KEY:-}
+    - CORS_ORIGINS=${CORS_ORIGINS:-}
+    - TASKIQ_IDLE_TIMEOUT_MS=${TASKIQ_IDLE_TIMEOUT_MS:-7200000}
+    - BATCH_STALE_MINUTES=${BATCH_STALE_MINUTES:-150}
+    - SCHEDULE_TIMEZONE=${SCHEDULE_TIMEZONE:-Asia/Ho_Chi_Minh}
+    - LLM_BASE_URL=${LLM_BASE_URL:-}
+    - LLM_API_KEY=${LLM_API_KEY:-}
+    - LLM_MODEL=${LLM_MODEL:-}
+    - PCRAWLER_SECRET_KEY=${PCRAWLER_SECRET_KEY:-}
+    # Email notifications (flows choose recipients). SMTP_SECURITY: starttls | ssl | none
+    - SMTP_HOST=${SMTP_HOST:-}
+    - SMTP_PORT=${SMTP_PORT:-587}
+    - SMTP_USER=${SMTP_USER:-}
+    - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+    - SMTP_FROM=${SMTP_FROM:-}
+    - SMTP_SECURITY=${SMTP_SECURITY:-starttls}
+    # Local development/testing only: lets flows fetch private addresses
+    - FLOW_ALLOW_PRIVATE_URLS=${FLOW_ALLOW_PRIVATE_URLS:-false}
+  # Secrets for flows ({{secret:NAME}} -> FLOW_SECRET_NAME) go in .env
+  env_file:
+    - path: .env
+      required: false
+  networks:
+    - pcrawler-network
 
+services:
   api:
     <<: *python-base
     container_name: pcrawler-api
@@ -32,7 +55,8 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
 
   worker:
     <<: *python-base
@@ -44,16 +68,80 @@ services:
         "worker",
         "app.tasks.broker:broker",
         "app.worker",
+        "--workers",
+        "${TASKIQ_WORKERS:-2}",
+        "--wait-tasks-timeout",
+        "60",
       ]
+    # Let in-flight tasks finish (or be left un-acked for redelivery) on stop
+    stop_grace_period: 90s
     depends_on:
-      - redis
+      redis:
+        condition: service_healthy
+
+  # Exactly one instance: it fires cron schedules stored on flows
+  scheduler:
+    <<: *python-base
+    container_name: pcrawler-scheduler
+    restart: unless-stopped
+    command: ["taskiq", "scheduler", "app.tasks.scheduler:scheduler"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: pcrawler-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    networks:
+      - pcrawler-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: pcrawler-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=pcrawler
+      # Required when using this profile (postgres refuses to start without it)
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-}
+      - POSTGRES_DB=pcrawler
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - pcrawler-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pcrawler"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   redis:
     image: redis:7-alpine
     container_name: pcrawler-redis
     restart: unless-stopped
+    # AOF so queued tasks survive a Redis restart; noeviction because evicting
+    # queue/stream keys under memory pressure silently drops tasks.
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    # Bound to localhost only: Redis has no auth here
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -64,25 +152,9 @@ services:
       timeout: 3s
       retries: 5
 
-  prefect:
-    image: prefecthq/prefect:3-latest
-    container_name: pcrawler-prefect
-    restart: unless-stopped
-    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
-    ports:
-      - "4200:4200"
-    environment:
-      - PREFECT_API_URL=http://localhost:4200/api
-      - PREFECT_SERVER_API_HOST=0.0.0.0
-      - PREFECT_SERVER_API_PORT=4200
-    volumes:
-      - prefect_data:/root/.prefect
-    networks:
-      - pcrawler-network
-
 volumes:
+  postgres_data:
   redis_data:
-  prefect_data:
 
 networks:
   pcrawler-network:

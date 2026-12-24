@@ -20,3 +20,7 @@ logs
 .serena
 *.old
 *.lock
+.env
+
+# Re-include tracked JSON (flow templates); frontend has its own re-includes
+!config/flows/*.json

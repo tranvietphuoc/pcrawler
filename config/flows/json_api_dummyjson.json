@@ -1,0 +1,40 @@
+{
+  "name": "Mẫu: API JSON có phân trang (dummyjson.com)",
+  "description": "Gọi API JSON trực tiếp, phân trang theo tham số skip, lọc giá, lưu bảng có kiểu dữ liệu (hybrid).",
+  "definition": {
+    "settings": {"max_concurrent": 2, "max_items": 200},
+    "nodes": [
+      {"id": "start_1", "type": "start", "position": {"x": 250, "y": 0},
+       "config": {"urls": ["https://dummyjson.com/products?limit=30&skip=0"]}},
+      {"id": "fetch_1", "type": "fetch", "position": {"x": 250, "y": 120},
+       "config": {"render": "static", "respect_robots": false, "headers": {"Accept": "application/json"}}},
+      {"id": "paginate_1", "type": "paginate", "position": {"x": 250, "y": 240},
+       "config": {"mode": "url_template", "url_template": "https://dummyjson.com/products?limit=30&skip={page}", "start_page": 30, "max_pages": 2}},
+      {"id": "extract_1", "type": "extract", "position": {"x": 250, "y": 360},
+       "config": {"item_path": "products[*]", "fields": [
+         {"name": "product_id", "kind": "json", "selector": "id", "required": true},
+         {"name": "title", "kind": "json", "selector": "title"},
+         {"name": "price", "kind": "json", "selector": "price"},
+         {"name": "rating", "kind": "json", "selector": "rating"},
+         {"name": "tags", "kind": "json", "selector": "tags[*]", "multiple": true}
+       ]}},
+      {"id": "filter_1", "type": "filter", "position": {"x": 250, "y": 480},
+       "config": {"conditions": [{"field": "price", "op": "gte", "value": "10"}]}},
+      {"id": "save_1", "type": "save", "position": {"x": 250, "y": 600},
+       "config": {"table_name": "dummy_products", "unique_key": "product_id", "schema_mode": "hybrid",
+         "columns": [
+           {"name": "product_id", "type": "integer", "required": true},
+           {"name": "title", "type": "text"},
+           {"name": "price", "type": "float"},
+           {"name": "rating", "type": "float"}
+         ]}}
+    ],
+    "edges": [
+      {"source": "start_1", "target": "fetch_1"},
+      {"source": "fetch_1", "target": "paginate_1"},
+      {"source": "paginate_1", "target": "extract_1"},
+      {"source": "extract_1", "target": "filter_1"},
+      {"source": "filter_1", "target": "save_1"}
+    ]
+  }
+}
